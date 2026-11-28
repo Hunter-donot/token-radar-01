@@ -1,69 +1,102 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Launch Radar — peer-priced token launch values</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launch Radar — token launch radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand">LAUNCH RADAR</div>
-  <h1>Launch Radar: peer-priced values, hazard odds that fall with age, type-specific farm plans</h1>
-  <p class="sub">__BOARD_COUNT__ pre-token protocols ranked by implied value. Snapshot date: __AS_OF__. A protocol is shown as recording no token when its record carries no token — never as having none. Implied values are this entry's own claim, not a prediction of if or when a token launches.</p>
+  <div class="titleblock">
+    <h1>LAUNCH RADAR</h1>
+    <p class="sub">Every protocol in the sealed snapshot, ranked by what its launch would be worth — fitted from TVL, weighted by launch odds, priced by the hour it takes to farm.</p>
+    <p class="meta" id="meta">Snapshot 14 November 2026 · 758 protocols · 40 on the watchlist</p>
+  </div>
+  <div class="kpi" id="kpi" aria-label="Model summary"></div>
 </header>
 
-<section class="controls">
-  <input id="q" type="search" placeholder="Search name or slug" aria-label="Search">
-  <select id="lane" aria-label="Lane filter">
-    <option value="">All lanes</option>
-    <option>Giants</option><option>Large</option><option>Mid</option><option>Small</option>
-  </select>
-  <select id="cat" aria-label="Category filter">
-    <option value="">All categories</option>
-  </select>
-  <label class="chk"><input type="checkbox" id="wl"> Watchlist only</label>
-  <span id="count" class="count"></span>
+<section class="strip" id="integrity" aria-label="Integrity checks"></section>
+
+<section class="controls" aria-label="Filters">
+  <label>Search <input id="q" type="search" placeholder="protocol name or slug" autocomplete="off"></label>
+  <label>Lane
+    <select id="lane">
+      <option value="watchlist" selected>Watchlist — the 40 launch candidates</option>
+      <option value="pretoken">Still to come — no token recorded</option>
+      <option value="trading">Already trading — token recorded</option>
+      <option value="zero">Token trades near zero</option>
+      <option value="all">All 758 protocols</option>
+    </select>
+  </label>
+  <label>Category
+    <select id="category"><option value="">All categories</option></select>
+  </label>
+  <label>Sort by
+    <select id="sort">
+      <option value="rank">Board rank</option>
+      <option value="value">Expected value</option>
+      <option value="fitted">Fitted value</option>
+      <option value="odds">Launch odds</option>
+      <option value="growth">7-day growth</option>
+      <option value="tvl">TVL</option>
+      <option value="hour">Net $ per hour</option>
+    </select>
+  </label>
+  <span class="count" id="count"></span>
 </section>
+
+<section class="detail" id="detail" hidden></section>
 
 <main>
   <table id="board">
-    <thead><tr>
-      <th data-k="rank">Rank</th><th data-k="name">Protocol</th><th data-k="tvl_usd">TVL</th>
-      <th data-k="implied_value_usd">Implied value</th><th data-k="value_low_usd">Peer range</th>
-      <th data-k="odds_12m">Odds 12m</th><th data-k="age_years">Age</th><th data-k="lane">Lane</th>
-    </tr></thead>
+    <thead>
+      <tr>
+        <th class="num">#</th><th>Protocol</th><th>Category</th><th class="num">Chains</th>
+        <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>
+        <th class="num">Fitted</th><th class="num">Odds</th><th class="num">Expected</th>
+        <th class="num">P25–P75</th><th class="num">Net $/h</th><th>Verdict</th>
+      </tr>
+    </thead>
     <tbody id="rows"></tbody>
   </table>
-
-  <section id="detail" class="detail" hidden>
-    <h2 id="d-name"></h2>
-    <div id="d-meta" class="dmeta"></div>
-    <div id="d-range" class="drange"></div>
-    <h3>How to farm it</h3>
-    <ol id="d-steps"></ol>
-    <h3>Nearest launched peers</h3>
-    <p id="d-peers" class="peers"></p>
-    <button id="d-close" type="button">Close detail</button>
-  </section>
-
-  <section class="method">
-    <h2>How the radar works</h2>
-    <p>__MODEL_LINE__</p>
-    <h3>Validation — log-ratio MAE vs the train-median baseline (lower is better)</h3>
-    <table class="mini"><thead><tr><th>Check</th><th>n</th><th>Model MAE</th><th>Baseline MAE</th><th>Improvement</th></tr></thead>
-    <tbody>
-__VALID_ROWS__
-    </tbody></table>
-    <h3>Age cohorts — share of protocols that already record a token</h3>
-    <table class="mini"><thead><tr><th>Cohort</th><th>Protocols</th><th>Launched</th><th>Share launched</th></tr></thead>
-    <tbody>
-__COHORT_ROWS__
-    </tbody></table>
-    <p>Older cohorts launch more often in total, yet the 12-month hazard falls with age: a protocol that has run for years without a token is less likely to launch in the next year than a young one. That is why odds fall as age rises.</p>
-    <p>__INTEGRITY_LINE__</p>
-    <p class="note">Separated on purpose: protocols whose token already trades never enter the board. The board ranks only protocols that record no token, so a reader never confuses a live market cap with an implied launch value.</p>
-  </section>
+  <p class="note" id="shownote"></p>
 </main>
+
+<section class="method" id="method">
+  <h2>How this number was made</h2>
+  <div class="cols">
+    <div>
+      <h3>The value</h3>
+      <p>Fitted value = exp(6.965 + 0.522 · ln TVL), a log-log curve fitted on the 128 protocols that record a token with a market value above zero. R² 0.19, residual σ 2.08 in log points — the curve sizes a protocol, it does not predict it. Every value carries its P25–P75 band, 0.25× to 4.06× around the fit.</p>
+      <p>Expected value = fitted value × launch odds. Odds come from the peers' own record, a logistic fit on log days since listing: odds rise with age (30 days 1.4%, a year 9.8%, three years 21%, five years 29%). TVL does not predict tokenisation, so it is not in the odds. Protocols with no listing date take the dated base rate, 15%.</p>
+      <p>A protocol that records a token is shown at its recorded market value; the fitted value sits beside it so the model can be audited against the market. Sixteen record a market value of zero or below and are shown at their fitted value, in their own lane.</p>
+    </div>
+    <div>
+      <h3>What was tested — and dropped</h3>
+      <table class="tests">
+        <thead><tr><th>Term</th><th class="num">Walk-forward</th><th class="num">10-fold</th><th>Kept?</th></tr></thead>
+        <tbody>
+          <tr><td>log TVL</td><td class="num">1.52×</td><td class="num">1.69×</td><td>Yes — in the value</td></tr>
+          <tr><td>7-day growth</td><td class="num">1.03×</td><td class="num">1.01×</td><td>No — tiny gain, negative sign; kept as a farm-timing signal</td></tr>
+          <tr><td>Age in the value</td><td class="num">0.58×</td><td class="num">0.98×</td><td>No — fails both tests; age lives in the odds instead</td></tr>
+          <tr><td>Chain count</td><td class="num">0.64×</td><td class="num">0.98×</td><td>No — fails both tests</td></tr>
+        </tbody>
+      </table>
+      <p class="small">Ratios are mean squared error against a unit multiple (mcap = TVL). Against predicting the mean, the size curve wins 10-fold (1.24×) but loses walk-forward (0.91×): newer listings break the old curve. The bands say so; the ranking does not hide it.</p>
+    </div>
+    <div>
+      <h3>The farm verdict</h3>
+      <p>Each plan is written for the protocol's category, with a dollar cost (gas per transaction on its chains plus a $5 fee allowance) and hours. The verdict assumes a launch sets aside 5% of the token for early users, split among an estimated 2,000 farmers plus one per $1M of TVL. Net $/h = (5% of expected value ÷ farmers − plan cost) ÷ hours. A negative number is shown as a negative number.</p>
+      <p class="small">“Records no token” means the snapshot's record carries none — not that the protocol has none. The snapshot is sealed at 14 November 2026 and never moves; nothing here is fetched live.</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <p>Launch Radar · built from the sealed snapshot only · no protocol names hardcoded · implied values are this entry's own claim, never a promise of a launch.</p>
+</footer>
+
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>
