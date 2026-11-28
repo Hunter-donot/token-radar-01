@@ -2,73 +2,84 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LAUNCH RADAR — Token Launch Radar</title>
+<title>Launch Radar v2 — Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand">
-    <h1>LAUNCH RADAR</h1>
-    <p class="sub">Which protocol's token would be worth the most — and how to farm it before it launches.</p>
-  </div>
-  <div class="meta" id="meta"></div>
+  <div class="kicker">TOKEN LAUNCH RADAR &middot; v2 &middot; SNAPSHOT 2026-11-14</div>
+  <h1>Launch Radar <span>v2</span></h1>
+  <p class="sub">Which pre-token protocol is worth farming next, and what to do about it. Every value below is fitted from the snapshot itself &mdash; no hand-picked list of names.</p>
 </header>
 
-<section class="cards" id="modelCards" aria-label="Model summary"></section>
-
-<section class="controls" aria-label="Filters">
-  <label>Category
-    <select id="fCat"><option value="">All categories</option></select>
-  </label>
-  <label>Chain
-    <select id="fChain"><option value="">All chains</option></select>
-  </label>
-  <label class="check"><input type="checkbox" id="fPre" checked> Pre-token only</label>
-  <label class="check"><input type="checkbox" id="fWatch"> Watchlist only</label>
-  <label class="search">Search
-    <input type="search" id="fQ" placeholder="name, slug or category…" autocomplete="off">
-  </label>
-  <span class="count" id="rowCount"></span>
-</section>
+<section class="checks" id="checks" aria-label="Self checks"></section>
 
 <main>
-  <div class="tablewrap">
-    <table id="board">
-      <thead><tr>
-        <th data-k="rank" class="c-rank">#</th>
-        <th data-k="name" class="c-name">Protocol</th>
-        <th data-k="category" class="c-category">Category</th>
-        <th data-k="chains" class="c-chains">Chains</th>
-        <th data-k="tvl_usd" class="num c-tvl_usd">TVL</th>
-        <th data-k="change_7d" class="num c-change_7d">7d</th>
-        <th data-k="age_days" class="num c-age_days">Age</th>
-        <th data-k="token_odds" class="num c-token_odds">Odds</th>
-        <th data-k="implied_value_usd" class="num c-implied_value_usd">Implied $</th>
-        <th data-k="net_usd_per_hour" class="num c-net_usd_per_hour">$/h</th>
-        <th data-k="flags" class="num c-flags">Flags</th>
-      </tr></thead>
-      <tbody id="rows"></tbody>
+  <section class="card">
+    <h2>The board &mdash; 220 ranked protocols</h2>
+    <p class="note" id="board-formula"></p>
+    <div class="controls">
+      <label>Sort
+        <select id="sort">
+          <option value="value">Implied value</option>
+          <option value="odds">12-month odds</option>
+          <option value="tvl">TVL</option>
+          <option value="lane">Lane</option>
+        </select>
+      </label>
+      <label>Lane
+        <select id="lane-filter"><option value="">All lanes</option></select>
+      </label>
+      <label>Category
+        <select id="cat-filter"><option value="">All categories</option></select>
+      </label>
+      <label>Search
+        <input id="search" type="search" placeholder="protocol name">
+      </label>
+    </div>
+    <p class="count" id="count"></p>
+    <table class="board" id="board">
+      <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>TVL</th><th>Implied value</th><th>80% range</th><th>12-mo odds</th><th>Lane</th></tr></thead>
+      <tbody></tbody>
     </table>
-    <p class="hint">Click a row for the full detail: model terms, odds breakdown, farm steps with costs, and integrity flags.</p>
-  </div>
+    <p class="hint">Click any row for its detail: the model terms behind its value, its interval, its odds, and its farm plan with costs and times.</p>
+  </section>
 
-  <aside id="detail" class="detail" aria-label="Protocol detail" hidden></aside>
+  <section class="card" id="method">
+    <h2>How the value is fitted</h2>
+    <p class="formula" id="formula"></p>
+    <p class="note" id="model-note"></p>
+    <h3>Every term kept only if it passes two held-out tests</h3>
+    <table class="mini" id="terms">
+      <thead><tr><th>Term</th><th>Walk-forward MSE before</th><th>after</th><th>Leave-one-out MSE before</th><th>after</th><th>Kept?</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <h3>Validation &mdash; the model against a TVL-only baseline</h3>
+    <table class="mini" id="validation">
+      <tbody></tbody>
+    </table>
+    <p class="note"><strong>Range honesty.</strong> The target, log(market cap / TVL), spans &minus;8.29 to +5.99 in the data &mdash; extremely noisy, with heavy outliers. The fit winsorizes it at &plusmn;2.5 standard deviations first. Every row therefore carries an 80% prediction interval, not just a point: the board shows the range, because a point alone would pretend to know more than the data allows.</p>
+    <p class="note" id="odds-note"></p>
+  </section>
+
+  <section class="card integrity" id="integrity"></section>
+
+  <section class="card" id="detail" hidden>
+    <h2 id="detail-title"></h2>
+    <div id="detail-body"></div>
+  </section>
+
+  <section class="card" id="trading">
+    <h2>Already trading &mdash; protocols whose token exists</h2>
+    <p class="note" id="trading-note"></p>
+    <ol class="trading" id="trading-list"></ol>
+  </section>
 </main>
 
-<section class="terms" id="termsBox" aria-label="Model terms"></section>
-
-<section class="coverage" id="coverageBox" aria-label="Coverage"></section>
-
 <footer>
-  <h2>How this radar works</h2>
-  <p id="method"></p>
-  <p><strong>Assumption, stated plainly:</strong> <span id="assumption"></span></p>
-  <p class="src" id="source"></p>
-  <p class="note">Implied value is this entry's own claim from the snapshot's figures — never a promise that a token will launch, or at what price. Farm plans are estimates: gas and time move with the chain. Nothing here is financial advice.</p>
+  <p>Launch Radar v2. Data: DefiLlama snapshot of 2026-11-14, 758 protocols at or above $5,000,000 TVL. Implied values are this radar&rsquo;s own claim from the snapshot&rsquo;s figures, never a prediction that a token will be issued. Farm plans assume a $250 airdrop for the net $/hour verdict.</p>
 </footer>
-
-<script src="../data.js"></script>
+<script src="data.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

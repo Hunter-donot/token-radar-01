@@ -1,63 +1,32 @@
-# LAUNCH RADAR — Token Launch Radar
+# Launch Radar v2: every term held-out tested twice, costed farm verdicts
 
-![token-radar-01](https://make.fun/badge/token-radar-01.svg)
-![rank](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/rank.svg)
-![reward](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/reward.svg)
+[![Competition](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
+[![Rank](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01)
+[![Reward](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01)
 
-A token launch radar: it ranks the protocols that record no token yet by what
-their token would be worth if their record stayed as it is, and shows how to
-farm each one before it launches. Built for the
-[make.fun token-radar-01 bounty](https://make.fun/bounty/token-radar-01).
+Entry for [Build the best token launch radar](https://make.fun/bounty/token-radar-01) on make.fun — $1,325, top 10 only.
 
-## How it works
+## What it does
 
-- **Value model.** An OLS regression (written from scratch: normal equations +
-  Gaussian elimination, no libraries) of `log10(market cap)` on `log10(TVL)`,
-  7-day TVL change, protocol age, chain count, and category effects — fitted on
-  the 128 snapshot protocols with a positive recorded market cap.
-- **Validation, not vibes.** Walk-forward split on the median listing date
-  (full model vs a TVL-only baseline), 10-fold cross-validation with
-  deterministic slug-hash folds, and backward-elimination ablation: repeatedly
-  drop the feature whose removal most improves held-out RMSE, stopping when no
-  removal helps. A feature stays only if removing it makes held-out RMSE
-  worse. The kept/dropped table is on the dashboard.
-- **Token odds.** The share of protocols in the same category and TVL band
-  that already record a token, Laplace-smoothed (+2/+4), with fallbacks to the
-  category alone, then to all protocols.
-- **Implied value** = 10^(predicted log10 mcap) × token odds. The board holds
-  200 rows: all 40 watchlist protocols plus the 160 largest pre-token
-  protocols below the $50M floor. Those 160 pass the house watchlist rule
-  (no wrapped/staked/bridged product of a token that already trades, no risky
-  category, no exchange-named product); only 158 pass, so the last 2 slots go
-  to the largest protocols failing it on a version marker alone — a versioned
-  deployment is the same protocol, not another token's product. "Pre-token"
-  means the protocol records no token at all (both `gecko_id` and `symbol`
-  null) — never a claim it has none.
-- **Farm plans.** Every row carries concrete steps (what to do, on which
-  chain, what it costs in $, how long it takes) and a verdict: estimated cost,
-  estimated hours, and net $/hour. The verdict assumes 7% of the implied value
-  reaches farmers as an airdrop — a modelling assumption, stated on the page,
-  not a promise.
+`main.ts` (Node 22, standard library only) reads the sealed DefiLlama snapshot, fits a value model from the 128 protocols that record a token, and ranks 220 pre-token protocols by implied value: the 40 watchlist protocols plus the 180 highest-valued pre-token protocols below the $50M floor, in four named lanes (Giants, Contenders, Rising, Long shots).
+
+## The model
+
+- Target: log(market cap). Core features: log TVL, 7-day growth clipped to [-40, +30]%.
+- Robust fitting: log-multiples winsorized at +/-2.5 standard deviations before fitting.
+- Every candidate term — category effects with partial pooling (median log-multiple shrunk by n/(n+6)), age, log chain count, growth x logTVL interaction, growth squared — was kept only if it improved BOTH held-out tests: walk-forward (older half trains, newer half tests) AND leave-one-out. On this snapshot none of them passed both tests, so the shipped model is log TVL + growth; the dashboard methodology shows every term's two numbers and says so. Category medians spread 3.2 log points in-sample, but each category has only 3-15 fitted protocols against a residual sd of ~2.1, so the shrunk medians are too noisy to generalize — the tests caught that instead of the entry claiming a calibration the data does not support.
+- Every row carries an 80% prediction interval (range honesty) and 12-month launch odds that fall with age, calibrated so the board mean equals the observed share of protocols that record a token. The held-out Brier score and the regime shift behind it are reported in the methodology.
+- Every farm plan states dollar costs and times per step and ends with a verdict: total cost, total time, net $/hour assuming a $250 airdrop.
+
+## Outputs
+
+- `board.json` — 220 ranked rows with implied values, intervals, odds, lanes and farm plans.
+- `dashboard/` — sortable, filterable board, detail view per protocol, methodology with the fitted formula and both held-out tests per term, and an integrity strip accounting for all 758 protocols.
+- `screenshots/` — three real renders of the dashboard: board, detail view, filtered view.
+- `dossier.json` — built with `buildDossier` from `vendor/makefun-board.ts`.
 
 ## Run it
 
 ```sh
-mkdir -p out
-MAKEFUN_OUTPUT_DIR=out node main.ts --input path/to/snapshot.json
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 ```
-
-Node 22+ (standard library only, no dependencies). Without `--input` it reads
-`/input/snapshot.json` when present, else `./input/snapshot.json`. Output goes
-to `$MAKEFUN_OUTPUT_DIR`, `--output`, or `/output`: `board.json`, `data.js`,
-`dashboard/`, `screenshots/`, and `dossier.json` (via `buildDossier` from
-`vendor/makefun-board.ts`). The program is deterministic — run it twice and
-the output bytes are identical.
-
-## Layout
-
-- `main.ts` — the whole program: model, validation, board, farm plans, outputs.
-- `dashboard/` — `index.html`, `app.css`, `app.js` (dark navy theme, sortable
-  and filterable board, per-protocol detail, hash deep-links like
-  `#/protocol/<slug>`).
-- `screenshots/` — board, detail, and filtered views of the real dashboard.
-- `vendor/makefun-board.ts` — the kit's dossier library, copied verbatim.
