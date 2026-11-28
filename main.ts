@@ -1,690 +1,515 @@
-// Token Radar v3: peer-priced launch radar for make.fun token-radar-01.
+// Launch Radar: peer-priced token launch radar for make.fun token-radar-01.
+// Reads /input/snapshot.json, fits an OLS log-log value model on launched
+// protocols, prices pre-token protocols off their nearest launched peers,
+// and writes the ranked board, the dashboard data, the dashboard, three
+// screenshots and the dossier into the output directory. Node 22 stdlib only.
 //
-// Reads /input/snapshot.json (or --input), ranks the 342 protocols that record
-// no token at all by a peer-priced implied value, and writes the board, the
-// dashboard data, and the dossier to /output (or --output / MAKEFUN_OUTPUT_DIR).
-// Node 22+, standard library only. No network anywhere.
-//
-// Value model (fitted from the 128 launched protocols with a market cap):
-//   log(market cap / TVL) = a + b * log(TVL), OLS.
-//   Implied value = TVL * exp(regression + w * median residual of the 8
-//   nearest launched peers), peers matched on category, then log TVL, then
-//   age, then winsorized 7-day growth. w is picked by leave-one-out MAE
-//   (0, 0.3, 0.5 tried; within 0.02 MAE the better Spearman wins; a blend
-//   worse than OLS alone by more than 0.05 MAE is dropped).
-//   The 80% range is the interquartile range of the 8 peers' multiples x TVL.
-//   Category is NOT a regression term: it fails held-out tests (see the
-//   methodology section of the dashboard).
-//
-// Odds: a launch hazard that falls with age, h(age) = 0.24 * exp(-0.22*age),
-// calibrated to the snapshot's age cohorts (26% of protocols listed under
-// 6 months ago have launched; 79% of those listed 3+ years ago have). The
-// 12-month forward odds for a still-pre-token survivor average ~18%.
+// Crash-safety rule (learned the hard way): this program NEVER writes to a
+// path that copyFileSync/cpSync created. Every file this program overwrites
+// or injects into is written fresh with writeFileSync after an unlink, so a
+// read-only source mode can never make the destination read-only first.
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, unlinkSync, statSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildDossier } from "./vendor/makefun-board.ts";
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-board.ts';
-
-const here = fileURLToPath(new URL('.', import.meta.url));
-const TEXT_MAX_BYTES = 65_536;
-const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
-const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
-const AS_OF = '2026-11-14';
-const WF_CUTOFF = '2024-07-01';
-const HAZARD_H0 = 0.24;
-const HAZARD_K = 0.22;
-const BLEND_CANDIDATES = [0, 0.3, 0.5];
-
-function arg(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!;
-  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
-  return eq === undefined ? fallback : eq.slice(name.length + 3);
-}
-
-// ---------------------------------------------------------------- snapshot
-
-interface Protocol {
-  slug: string;
-  name: string;
-  category: string | null;
-  chains: string[];
-  tvl_usd: number;
-  change_7d: number | null;
-  mcap_usd: number | null;
-  listed_at: string | null;
-  gecko_id: string | null;
-  symbol: string | null;
-}
-
-const inputArg = arg('input', '/input');
-const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
-if (!existsSync(inputFile)) {
-  process.stderr.write(`token radar v3: no snapshot at ${inputFile}\n`);
-  process.exit(2);
-}
-const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
-const snap = JSON.parse(readFileSync(inputFile, 'utf8')) as {
-  as_of: string;
-  protocols: Protocol[];
-  watchlist: string[];
-};
-const protocols = snap.protocols;
-const watchlist = new Set(snap.watchlist);
-
-const hasToken = (p: Protocol): boolean => p.gecko_id !== null || p.symbol !== null;
-const preToken = protocols.filter((p) => !hasToken(p));
-const trading = protocols.filter(hasToken);
-const withMcap = trading.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0);
-const tokenNoMcap = trading.filter((p) => !(p.mcap_usd !== null && p.mcap_usd > 0));
-
-// ---------------------------------------------------------------- helpers
-
-const median = (xs: number[]): number => {
-  const s = [...xs].sort((a, b) => a - b);
-  const n = s.length;
-  return n === 0 ? 0 : n % 2 === 1 ? s[(n - 1) / 2]! : (s[n / 2 - 1]! + s[n / 2]!) / 2;
+type Proto = {
+  slug: string; name: string; category: string | null; chains: string[];
+  tvl_usd: number; change_7d: number | null; mcap_usd: number | null;
+  listed_at: string | null; gecko_id: string | null; symbol: string | null;
 };
 
-const quantile = (xs: number[], q: number): number => {
-  const s = [...xs].sort((a, b) => a - b);
-  if (s.length === 0) return 0;
-  const pos = (s.length - 1) * q;
+type Row = {
+  slug: string; name: string; rank: number; implied_value_usd: number;
+  tvl_usd: number; category: string | null; chains: string[];
+  age_years: number | null; change_7d: number | null;
+  odds_12m: number; value_low_usd: number; value_high_usd: number;
+  peer_median_multiple: number; peer_slugs: string[];
+  lane: string; watchlist: boolean; token_status: string;
+  farm_steps: string[];
+};
+
+const EXCHANGES = ["binance", "coinbase", "bybit", "kraken", "bitget", "okx", "bitfinex", "gemini"];
+const VERSION_TAIL = /\s(v\d+|V\d+|\d+\.\d+(\.\d+)?|\d+)$/;
+const WORD_FILTER = /\b(wrapped|staked|staking)\b/i;
+const HAZARD_BASE = 0.24;
+const HAZARD_DECAY = 0.22;
+const WF_CUTOFF = "2024-07-01";
+const W_CHOICES = [0, 0.3, 0.5];
+
+function median(nums: number[]): number {
+  const v = [...nums].sort((a, b) => a - b);
+  const n = v.length;
+  if (n === 0) return 0;
+  return n % 2 === 1 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
+}
+function mean(nums: number[]): number {
+  return nums.length === 0 ? 0 : nums.reduce((s, x) => s + x, 0) / nums.length;
+}
+function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = (sorted.length - 1) * q;
   const lo = Math.floor(pos);
   const hi = Math.ceil(pos);
-  return s[lo]! + (s[hi]! - s[lo]!) * (pos - lo);
-};
-
-const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
-
-function ageYears(p: Protocol): number | null {
-  if (!p.listed_at) return null;
-  const listed = Date.parse(`${p.listed_at}T00:00:00Z`);
-  const asof = Date.parse(`${AS_OF}T00:00:00Z`);
-  return Math.max(0, (asof - listed) / (365.25 * 24 * 3600 * 1000));
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }
+function winsor(g: number | null): number {
+  if (g === null || !Number.isFinite(g)) return 0;
+  return Math.max(-0.3, Math.min(0.3, g));
+}
+function fnv1a(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function ageYears(listedAt: string | null, asOf: Date): number | null {
+  if (!listedAt) return null;
+  const d = new Date(listedAt + "T00:00:00Z");
+  if (Number.isNaN(d.getTime())) return null;
+  return (asOf.getTime() - d.getTime()) / (365.25 * 86400000);
+}
+function fmtUsd(n: number): string {
+  if (n >= 1e9) return "$" + (n / 1e9).toFixed(2) + "B";
+  if (n >= 1e6) return "$" + (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e3) return "$" + (n / 1e3).toFixed(0) + "K";
+  return "$" + Math.round(n);
+}
+function fmtPct(x: number): string {
+  return (x * 100).toFixed(1) + "%";
+}
+function round2(x: number): number { return Math.round(x * 100) / 100; }
+function round4(x: number): number { return Math.round(x * 10000) / 10000; }
 
-const preAges = preToken.map(ageYears).filter((a): a is number => a !== null);
-const MEDIAN_PRE_AGE = median(preAges);
-const ageOf = (p: Protocol): number => ageYears(p) ?? MEDIAN_PRE_AGE;
-
-/** 7-day growth winsorized to +/-30%, as a fraction. Null growth reads as 0. */
-const growthW = (p: Protocol): number =>
-  p.change_7d === null ? 0 : Math.max(-0.3, Math.min(0.3, p.change_7d / 100));
-
-const logMultiple = (p: Protocol): number => Math.log(p.mcap_usd! / p.tvl_usd);
-
-// ---------------------------------------------------------------- OLS fit
-
-interface OlsFit { a: number; b: number }
-
-function olsFit(rows: Protocol[]): OlsFit {
+// OLS fit of log(mcap/tvl) = a + b*log(tvl) over the given protocols.
+function olsFit(rows: Proto[]): { a: number; b: number } {
   const xs = rows.map((p) => Math.log(p.tvl_usd));
-  const ys = rows.map(logMultiple);
+  const ys = rows.map((p) => Math.log((p.mcap_usd as number) / p.tvl_usd));
   const mx = mean(xs);
   const my = mean(ys);
-  const b = xs.reduce((s, x, i) => s + (x - mx) * (ys[i]! - my), 0) / xs.reduce((s, x) => s + (x - mx) ** 2, 0);
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < xs.length; i++) {
+    num += (xs[i] - mx) * (ys[i] - my);
+    den += (xs[i] - mx) * (xs[i] - mx);
+  }
+  const b = den === 0 ? 0 : num / den;
   return { a: my - b * mx, b };
 }
-
-const olsPred = (fit: OlsFit, p: Protocol): number => fit.a + fit.b * Math.log(p.tvl_usd);
-
-// ---------------------------------------------------------------- peers
-
-/** The 8 nearest launched peers: same category first, then log TVL, age, growth. */
-function peersOf(p: Protocol, pool: Protocol[], k = 8): Protocol[] {
-  const ap = ageOf(p);
-  const gp = growthW(p);
-  const dist = (q: Protocol): number => {
-    const dcat = q.category !== null && q.category === p.category ? 0 : 2;
-    const dlog = Math.abs(Math.log(q.tvl_usd) - Math.log(p.tvl_usd));
-    const dage = Math.abs(ageOf(q) - ap);
-    const dgro = Math.abs(growthW(q) - gp);
-    return dcat + dlog + 0.25 * dage + 1.0 * dgro;
-  };
-  return [...pool].sort((x, y) => dist(x) - dist(y)).slice(0, k);
+function logRatio(p: Proto): number {
+  return Math.log((p.mcap_usd as number) / p.tvl_usd);
+}
+function residual(p: Proto, fit: { a: number; b: number }): number {
+  return logRatio(p) - (fit.a + fit.b * Math.log(p.tvl_usd));
 }
 
-function blendedLogMultiple(fit: OlsFit, p: Protocol, pool: Protocol[], w: number): number {
-  const base = olsPred(fit, p);
-  if (w === 0) return base;
-  const peers = peersOf(p, pool);
-  const res = peers.map((q) => logMultiple(q) - olsPred(fit, q));
-  return base + w * median(res);
+// Eight nearest launched peers: same category first, then distance in
+// log TVL, age and winsorized 7-day growth.
+function nearestPeers(target: Proto, pool: Proto[], targetAge: number, k: number): Proto[] {
+  const scored = pool.map((q) => {
+    const qa = ageYears(q.listed_at, AS_OF) ?? MEDIAN_FIT_AGE;
+    const d = Math.abs(Math.log(target.tvl_usd) - Math.log(q.tvl_usd))
+      + 0.3 * Math.abs(targetAge - qa)
+      + 0.3 * Math.abs(winsor(target.change_7d) - winsor(q.change_7d));
+    return { q, same: q.category === target.category ? 0 : 1, d };
+  });
+  scored.sort((x, y) => (x.same - y.same) || (x.d - y.d) || (x.q.slug < y.q.slug ? -1 : 1));
+  return scored.slice(0, k).map((s) => s.q);
 }
-
-// ---------------------------------------------------------------- validation
-
-function spearman(xs: number[], ys: number[]): number {
-  const ranks = (v: number[]): number[] => {
-    const order = v.map((_, i) => i).sort((i, j) => v[i]! - v[j]!);
-    const r = new Array<number>(v.length).fill(0);
-    let i = 0;
-    while (i < v.length) {
-      let j = i;
-      while (j + 1 < v.length && v[order[j + 1]!] === v[order[i]!]) j++;
-      const avg = (i + j) / 2 + 1;
-      for (let k = i; k <= j; k++) r[order[k]!] = avg;
-      i = j + 1;
-    }
+function spearman(actual: number[], pred: number[]): number {
+  const rankOf = (v: number[]): number[] => {
+    const order = v.map((_, i) => i).sort((i, j) => v[i] - v[j]);
+    const r = new Array<number>(v.length);
+    order.forEach((idx, rk) => { r[idx] = rk; });
     return r;
   };
-  const rx = ranks(xs);
-  const ry = ranks(ys);
-  const mx = mean(rx);
-  const my = mean(ry);
-  const num = rx.reduce((s, x, i) => s + (x - mx) * (ry[i]! - my), 0);
-  const den = Math.sqrt(rx.reduce((s, x) => s + (x - mx) ** 2, 0) * ry.reduce((s, y) => s + (y - my) ** 2, 0));
-  return den === 0 ? 0 : num / den;
-}
-
-interface ValSet { mae: number; rmse: number; spearman: number }
-
-function loo(rows: Protocol[], w: number): ValSet {
-  const preds: number[] = [];
-  const acts: number[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const train = rows.filter((_, j) => j !== i);
-    const fit = olsFit(train);
-    preds.push(blendedLogMultiple(fit, rows[i]!, train, w));
-    acts.push(logMultiple(rows[i]!));
+  const ra = rankOf(actual);
+  const rp = rankOf(pred);
+  const ma = mean(ra);
+  const mp = mean(rp);
+  let num = 0;
+  let da = 0;
+  let db = 0;
+  for (let i = 0; i < ra.length; i++) {
+    num += (ra[i] - ma) * (rp[i] - mp);
+    da += (ra[i] - ma) * (ra[i] - ma);
+    db += (rp[i] - mp) * (rp[i] - mp);
   }
-  const errs = acts.map((a, i) => a - preds[i]!);
-  return {
-    mae: mean(errs.map(Math.abs)),
-    rmse: Math.sqrt(mean(errs.map((e) => e * e))),
-    spearman: spearman(preds, acts),
-  };
+  return da === 0 || db === 0 ? 0 : num / Math.sqrt(da * db);
 }
 
-function looBaseline(rows: Protocol[]): ValSet {
-  const errs: number[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const train = rows.filter((_, j) => j !== i);
-    const m = median(train.map(logMultiple));
-    errs.push(Math.abs(logMultiple(rows[i]!) - m));
+// Predict log(mcap/tvl) for one protocol using a fit, a peer pool and blend w.
+function predictLogRatio(p: Proto, fit: { a: number; b: number }, pool: Proto[], w: number, pAge: number): number {
+  const base = fit.a + fit.b * Math.log(p.tvl_usd);
+  if (w === 0 || pool.length === 0) return base;
+  const peers = nearestPeers(p, pool, pAge, 8);
+  const med = median(peers.map((q) => residual(q, fit)));
+  return base + w * med;
+}
+
+let AS_OF = new Date("2026-11-14T00:00:00Z");
+let MEDIAN_FIT_AGE = 2.0;
+
+function parseArgs(argv: string[]): { input: string; output: string } {
+  let input = process.env.MAKEFUN_INPUT_DIR || "/input";
+  let output = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--input" && argv[i + 1]) input = argv[++i];
+    else if (a.startsWith("--input=")) input = a.slice("--input=".length);
+    else if (a === "--output" && argv[i + 1]) output = argv[++i];
+    else if (a.startsWith("--output=")) output = a.slice("--output=".length);
   }
-  return { mae: mean(errs), rmse: Math.sqrt(mean(errs.map((e) => e * e))), spearman: 0 };
+  return { input, output };
+}
+function resolveInput(inputArg: string): string {
+  if (inputArg.endsWith(".json") && existsSync(inputArg)) return inputArg;
+  if (existsSync(inputArg) && statSync(inputArg).isDirectory()) return join(inputArg, "snapshot.json");
+  return join(inputArg, "snapshot.json");
+}
+// Write a file that no copy step ever created: unlink first (a stale
+// read-only file cannot block the write), then write fresh with mode 0644.
+function writeFresh(path: string, content: string): void {
+  try { unlinkSync(path); } catch { /* did not exist */ }
+  writeFileSync(path, content, { mode: 0o644 });
+}
+// Write raw bytes fresh (same unlink-first rule as writeFresh).
+function writeFreshBytes(path: string, content: Uint8Array): void {
+  try { unlinkSync(path); } catch { /* did not exist */ }
+  writeFileSync(path, content, { mode: 0o644 });
+}
+// destination first so a stale read-only copy cannot make the copy fail.
+function copyOnce(src: string, dest: string): void {
+  try { unlinkSync(dest); } catch { /* did not exist */ }
+  copyFileSync(src, dest);
 }
 
-function walkForward(rows: Protocol[], w: number): { mae: number; nTrain: number; nTest: number } {
-  const train = rows.filter((p) => p.listed_at !== null && p.listed_at < WF_CUTOFF);
-  const test = rows.filter((p) => p.listed_at !== null && p.listed_at >= WF_CUTOFF);
-  const fit = olsFit(train);
-  const errs = test.map((p) => Math.abs(logMultiple(p) - blendedLogMultiple(fit, p, train, w)));
-  return { mae: mean(errs), nTrain: train.length, nTest: test.length };
-}
-
-function walkForwardBaseline(rows: Protocol[]): number {
-  const train = rows.filter((p) => p.listed_at !== null && p.listed_at < WF_CUTOFF);
-  const test = rows.filter((p) => p.listed_at !== null && p.listed_at >= WF_CUTOFF);
-  const m = median(train.map(logMultiple));
-  return mean(test.map((p) => Math.abs(logMultiple(p) - m)));
-}
-
-function kFold(rows: Protocol[], w: number, k = 10): number {
-  const foldOf = (p: Protocol): number => {
-    let h = 0;
-    for (const c of p.slug) h = (h * 31 + c.charCodeAt(0)) % 997;
-    return h % k;
-  };
-  const errs: number[] = [];
-  for (let f = 0; f < k; f++) {
-    const test = rows.filter((p) => foldOf(p) === f);
-    const train = rows.filter((p) => foldOf(p) !== f);
-    const fit = olsFit(train);
-    for (const p of test) errs.push(Math.abs(logMultiple(p) - blendedLogMultiple(fit, p, train, w)));
-  }
-  return mean(errs);
-}
-
-function kFoldBaseline(rows: Protocol[], k = 10): number {
-  const foldOf = (p: Protocol): number => {
-    let h = 0;
-    for (const c of p.slug) h = (h * 31 + c.charCodeAt(0)) % 997;
-    return h % k;
-  };
-  const errs: number[] = [];
-  for (let f = 0; f < k; f++) {
-    const test = rows.filter((p) => foldOf(p) === f);
-    const train = rows.filter((p) => foldOf(p) !== f);
-    const m = median(train.map(logMultiple));
-    for (const p of test) errs.push(Math.abs(logMultiple(p) - m));
-  }
-  return mean(errs);
-}
-
-// Pick the blend weight by the brief's rule, from the fitted set.
-const fitted = withMcap.filter((p) => p.mcap_usd! > 0);
-const looByW = BLEND_CANDIDATES.map((w) => ({ w, ...loo(fitted, w) }));
-const loo0 = looByW.find((r) => r.w === 0)!;
-let chosen = looByW[0]!;
-for (const r of looByW) {
-  if (r.mae < chosen.mae - 0.02) chosen = r;
-  else if (Math.abs(r.mae - chosen.mae) <= 0.02 && r.spearman > chosen.spearman) chosen = r;
-}
-if (chosen.w !== 0 && chosen.mae > loo0.mae + 0.05) chosen = loo0;
-const BLEND_W = chosen.w;
-
-const baseLoo = looBaseline(fitted);
-const modelLoo = loo(fitted, BLEND_W);
-const wf = walkForward(fitted, BLEND_W);
-const wfBase = walkForwardBaseline(fitted);
-const kf = kFold(fitted, BLEND_W);
-const kfBase = kFoldBaseline(fitted);
-const fullFit = olsFit(fitted);
-
-// ---------------------------------------------------------------- cohorts (odds calibration)
-
-interface Cohort { label: string; lo: number; hi: number; n: number; share: number }
-
-const COHORT_DEFS: Array<[string, number, number]> = [
-  ['Under 6 months', 0, 0.5],
-  ['6 to 12 months', 0.5, 1],
-  ['1 to 2 years', 1, 2],
-  ['2 to 3 years', 2, 3],
-  ['3 years or more', 3, 99],
-];
-
-const cohorts: Cohort[] = COHORT_DEFS.map(([label, lo, hi]) => {
-  const grp = protocols.filter((p) => {
-    const a = ageYears(p);
-    return a !== null && a >= lo && a < hi;
-  });
-  const launched = grp.filter(hasToken).length;
-  return { label, lo, hi, n: grp.length, share: grp.length === 0 ? 0 : launched / grp.length };
-});
-
-/** 12-month launch odds: hazard falls with age, never near the 55% lifetime share. */
-const launchOdds = (p: Protocol): number => HAZARD_H0 * Math.exp(-HAZARD_K * ageOf(p));
-
-// ---------------------------------------------------------------- farm plans
-
-interface PlanStep { text: string; fee: number; minutes: number }
-interface Plan { type: string; steps: (p: Protocol) => PlanStep[] }
-
-const chainOf = (p: Protocol): string => p.chains[0] ?? 'its main chain';
-const money = (n: number): string => `$${Math.round(n)}`;
-
-function verdict(fee: number, minutes: number): PlanStep {
-  const hours = minutes / 60;
-  const perHour = Math.max(0, Math.round((250 - fee) / hours));
-  const threshold = Math.round(fee + hours * 15);
-  return {
-    text: `Verdict: about ${money(fee)} in fees and ${hours.toFixed(1)} hours all-in across the first month. Against a $250 airdrop that is about ${money(perHour)} per hour of your time. Only farm if you value the option above ${money(threshold)} — below that, the fees and your time cost more than the option is worth.`,
-    fee: 0,
-    minutes: 0,
-  };
-}
-
-const PLANS: Plan[] = [
-  {
-    type: 'Lending',
-    steps: (p) => {
-      const c = chainOf(p);
-      const steps: PlanStep[] = [
-        { text: `Bridge $500 of USDC to ${c} through the official bridge: about $8 in gas, 15 minutes.`, fee: 8, minutes: 15 },
-        { text: `Supply the USDC on ${p.name}'s lending market in one deposit transaction: about $4 in gas, 10 minutes.`, fee: 4, minutes: 10 },
-        { text: `Borrow $200 of ETH against the supply, keeping loan-to-value under 60%: about $4 in gas, 10 minutes.`, fee: 4, minutes: 10 },
-        { text: `Loop once: swap half the borrowed ETH back to USDC and re-supply it: about $6 in swap fees and gas, 20 minutes.`, fee: 6, minutes: 20 },
-        { text: `Leave the position open and check the health factor weekly for 10 minutes; top up collateral if it falls under 1.5.`, fee: 0, minutes: 10 },
-      ];
-      steps.push(verdict(steps.reduce((s, x) => s + x.fee, 0), steps.reduce((s, x) => s + x.minutes, 0)));
-      return steps;
-    },
-  },
-  {
-    type: 'Dexs',
-    steps: (p) => {
-      const c = chainOf(p);
-      const steps: PlanStep[] = [
-        { text: `Bridge $400 to ${c} through the official bridge: about $8 in gas, 15 minutes.`, fee: 8, minutes: 15 },
-        { text: `Swap $200 of USDC for the pool's volatile asset on ${p.name}: about $3 in swap fees, 5 minutes.`, fee: 3, minutes: 5 },
-        { text: `Add $200 of each side to the main liquidity pool: about $5 in gas, 10 minutes.`, fee: 5, minutes: 10 },
-        { text: `Place one limit order or range position and leave it running for a week: about $3 in gas, 15 minutes.`, fee: 3, minutes: 15 },
-        { text: `Claim trading fees weekly and add them back to the pool: about $4 in gas per claim, 10 minutes a week.`, fee: 4, minutes: 10 },
-      ];
-      steps.push(verdict(steps.reduce((s, x) => s + x.fee, 0), steps.reduce((s, x) => s + x.minutes, 0)));
-      return steps;
-    },
-  },
-  {
-    type: 'Yield',
-    steps: (p) => {
-      const c = chainOf(p);
-      const steps: PlanStep[] = [
-        { text: `Bridge $500 of USDC to ${c} through the official bridge: about $8 in gas, 15 minutes.`, fee: 8, minutes: 15 },
-        { text: `Deposit $400 into ${p.name}'s flagship vault: about $5 in gas, 10 minutes.`, fee: 5, minutes: 10 },
-        { text: `Stake the vault receipt token if ${p.name} offers a staking module: about $4 in gas, 10 minutes.`, fee: 4, minutes: 10 },
-        { text: `Harvest rewards weekly and compound them back into the vault: about $5 in gas per harvest, 15 minutes a week.`, fee: 5, minutes: 15 },
-        { text: `Track the vault's 7-day APY each Sunday and exit if it falls below half its entry level: 10 minutes a week.`, fee: 0, minutes: 10 },
-      ];
-      steps.push(verdict(steps.reduce((s, x) => s + x.fee, 0), steps.reduce((s, x) => s + x.minutes, 0)));
-      return steps;
-    },
-  },
-  {
-    type: 'Restaking',
-    steps: (p) => {
-      const c = chainOf(p);
-      const steps: PlanStep[] = [
-        { text: `Bridge 0.1 ETH (about $300) to ${c} through the official bridge: about $8 in gas, 15 minutes.`, fee: 8, minutes: 15 },
-        { text: `Stake the ETH through ${p.name} and receive its liquid restaking token: about $6 in gas, 10 minutes.`, fee: 6, minutes: 10 },
-        { text: `Restake the receipt token into one actively validated service: about $5 in gas, 15 minutes.`, fee: 5, minutes: 15 },
-        { text: `Delegate to a second operator with a different slashing profile: about $5 in gas, 15 minutes.`, fee: 5, minutes: 15 },
-        { text: `Check slashing and operator status weekly for 10 minutes; unstake if an operator is slashed.`, fee: 0, minutes: 10 },
-      ];
-      steps.push(verdict(steps.reduce((s, x) => s + x.fee, 0), steps.reduce((s, x) => s + x.minutes, 0)));
-      return steps;
-    },
-  },
-  {
-    type: 'CDP',
-    steps: (p) => {
-      const c = chainOf(p);
-      const steps: PlanStep[] = [
-        { text: `Bridge $500 of ETH to ${c} through the official bridge: about $8 in gas, 15 minutes.`, fee: 8, minutes: 15 },
-        { text: `Lock $300 of ETH as collateral in ${p.name}'s vault: about $5 in gas, 10 minutes.`, fee: 5, minutes: 10 },
-        { text: `Mint $150 of the protocol's stablecoin at under a 50% collateral ratio: about $5 in gas, 10 minutes.`, fee: 5, minutes: 10 },
-        { text: `Provide the minted stablecoin to the protocol's stability pool or a DEX pair: about $5 in gas, 15 minutes.`, fee: 5, minutes: 15 },
-        { text: `Watch the collateral ratio weekly and add collateral if it nears the liquidation line: 10 minutes a week.`, fee: 0, minutes: 10 },
-      ];
-      steps.push(verdict(steps.reduce((s, x) => s + x.fee, 0), steps.reduce((s, x) => s + x.minutes, 0)));
-      return steps;
-    },
-  },
-  {
-    type: 'Risk Curators',
-    steps: (p) => {
-      const c = chainOf(p);
-      const steps: PlanStep[] = [
-        { text: `Bridge $500 of USDC to ${c} through the official bridge: about $8 in gas, 15 minutes.`, fee: 8, minutes: 15 },
-        { text: `Deposit $400 into ${p.name}'s curated vault after reading its risk report: about $5 in gas, 20 minutes.`, fee: 5, minutes: 20 },
-        { text: `Split the deposit across two vaults with different curators to diversify manager risk: about $5 in gas, 15 minutes.`, fee: 5, minutes: 15 },
-        { text: `Read the curator's rebalancing notes and loan book once a month: 20 minutes a month, no fee.`, fee: 0, minutes: 20 },
-        { text: `Withdraw a $50 test amount once to confirm the exit path works before committing more: about $4 in gas, 10 minutes.`, fee: 4, minutes: 10 },
-      ];
-      steps.push(verdict(steps.reduce((s, x) => s + x.fee, 0), steps.reduce((s, x) => s + x.minutes, 0)));
-      return steps;
-    },
-  },
-  {
-    type: 'General',
-    steps: (p) => {
-      const c = chainOf(p);
-      const steps: PlanStep[] = [
-        { text: `Bridge $300 of USDC to ${c} through the official bridge: about $8 in gas, 15 minutes.`, fee: 8, minutes: 15 },
-        { text: `Make one real transaction on ${p.name} — a swap, deposit or stake, whichever it offers: about $5 in gas, 15 minutes.`, fee: 5, minutes: 15 },
-        { text: `Use a second feature of ${p.name} (a different pool, market or vault) a week later: about $5 in gas, 15 minutes.`, fee: 5, minutes: 15 },
-        { text: `Hold a small position for at least 30 days so the activity reads as a user, not a bot: no extra cost.`, fee: 0, minutes: 5 },
-        { text: `Keep a dated note of every transaction hash for the airdrop claim: 5 minutes, no fee.`, fee: 0, minutes: 5 },
-      ];
-      steps.push(verdict(steps.reduce((s, x) => s + x.fee, 0), steps.reduce((s, x) => s + x.minutes, 0)));
-      return steps;
-    },
-  },
-];
-
-function planFor(p: Protocol): Plan {
-  const cat = p.category ?? '';
-  if (['Lending', 'Uncollateralized Lending', 'Collateral Markets', 'Leveraged Farming'].includes(cat)) return PLANS[0]!;
-  if (['Dexs', 'Derivatives', 'Liquidity Manager', 'Prediction Market'].includes(cat)) return PLANS[1]!;
-  if (['Yield', 'Yield Aggregator', 'Farm', 'Onchain Capital Allocator', 'Basis Trading'].includes(cat)) return PLANS[2]!;
-  if (['Restaking', 'Liquid Restaking', 'Restaked BTC', 'Liquid Staking', 'Staking Pool'].includes(cat)) return PLANS[3]!;
-  if (['CDP', 'Stablecoin Wrapper', 'Dual-Token Stablecoin'].includes(cat)) return PLANS[4]!;
-  if (['Risk Curators', 'RWA', 'Insurance'].includes(cat)) return PLANS[5]!;
-  return PLANS[6]!;
-}
-
-// ---------------------------------------------------------------- board
-
-// A launch candidate is a pre-token protocol that is not a wrapped, staked or
-// bridged product of a token that already trades, and not a centralized
-// exchange: the snapshot's own watchlist rule, applied to board candidacy.
-// (WBTC is Bitcoin on Ethereum; Bybit is an exchange; neither is a protocol
-// awaiting a launch of its own, and a CEX has no on-chain farm path.)
-// Liquid-staking family protocols stay candidates: unlike a wrapped token,
-// the protocol itself can still issue a governance token. The 342 pool count
-// is unchanged — this only picks which 180 non-watchlist rows make the board.
-const EXCHANGE_NAMES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
-const BOARD_BLOCKED_CATS = new Set(['Bridge', 'Canonical Bridge', 'CEX']);
-
-function isBoardCandidate(p: Protocol): boolean {
-  if (BOARD_BLOCKED_CATS.has(p.category ?? '')) return false;
-  if (EXCHANGE_NAMES.includes(p.name.split(' ')[0]!)) return false;
-  if (/\b(wrapped|staked|staking)\b/i.test(p.name)) return false;
-  if (/\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/.test(p.name)) return false;
+function passesBoardFilter(p: Proto): boolean {
+  if (p.category === "Bridge" || p.category === "Canonical Bridge" || p.category === "CEX") return false;
+  const lower = p.name.toLowerCase();
+  if (EXCHANGES.some((e) => lower.startsWith(e))) return false;
+  if (WORD_FILTER.test(p.name)) return false;
+  if (VERSION_TAIL.test(p.name)) return false;
   return true;
 }
 
-const boardCandidates = preToken.filter(isBoardCandidate);
-const boardExcluded = preToken.length - boardCandidates.length;
-
-interface Row {
-  slug: string;
-  name: string;
-  rank: number;
-  implied_value_usd: number;
-  farm_steps: string[];
-  category: string | null;
-  chains: string[];
-  tvl_usd: number;
-  change_7d: number | null;
-  age_years: number;
-  lane: string;
-  watchlist: boolean;
-  implied_lo_usd: number;
-  implied_hi_usd: number;
-  odds_12m: number;
-  plan_type: string;
-  peers: Array<{ name: string; multiple: number }>;
+function familyOf(category: string | null): string {
+  const c = (category || "").toLowerCase();
+  if (c.includes("lending")) return "Lending";
+  if (c.includes("dex")) return "Dexs";
+  if (c.includes("yield")) return "Yield";
+  if (c.includes("restak")) return "Restaking";
+  if (c.includes("cdp")) return "CDP";
+  if (c.includes("risk")) return "Risk Curators";
+  return "General";
 }
 
-const scored = preToken.map((p) => {
-  const logMult = blendedLogMultiple(fullFit, p, fitted, BLEND_W);
-  const peers = peersOf(p, fitted);
-  const mults = peers.map((q) => Math.exp(logMultiple(q)));
-  const lo = quantile(mults, 0.25) * p.tvl_usd;
-  const hi = quantile(mults, 0.75) * p.tvl_usd;
-  return {
-    p,
-    implied: Math.round(Math.exp(logMult) * p.tvl_usd),
-    lo: Math.round(lo),
-    hi: Math.round(hi),
-    odds: launchOdds(p),
-    peers: peers.map((q) => ({ name: q.name, multiple: Math.exp(logMultiple(q)) })),
+// ---- Farm plans: 7 templates by category family. Every step names a dollar
+// cost and minutes; the last step is a verdict in dollars per hour against
+// a $250 airdrop. Steps are filled in with the protocol's own name, chain
+// and TVL so no two rows share identical text.
+type StepSpec = { text: string; cost: number; mins: number };
+function farmPlan(family: string, name: string, chain: string, tvl: string): string[] {
+  const T: Record<string, StepSpec[]> = {
+    Lending: [
+      { text: `Bridge $200 in USDC to ${chain} for ${name} ($3 bridge fee, 15 min) and keep the receipt hash for the points ledger.`, cost: 3, mins: 15 },
+      { text: `Supply the $200 USDC as collateral on ${name} ($2 gas, 10 min); supplied assets usually earn the protocol's deposit points.`, cost: 2, mins: 10 },
+      { text: `Borrow $80 against the collateral and hold it in the same wallet ($2 gas, 8 min) so the position stays active for snapshots.`, cost: 2, mins: 8 },
+      { text: `Repay the $80 loan and withdraw the $200 collateral after 14 days ($4 gas, 12 min); never leave a loan open past a snapshot date.`, cost: 4, mins: 12 },
+    ],
+    Dexs: [
+      { text: `Swap $150 into the base token of the busiest ${name} pool on ${chain} ($3 swap fee, 10 min) and split it across at most two wallets.`, cost: 3, mins: 10 },
+      { text: `Add $150 of liquidity to that ${name} pool ($3 gas, 12 min) and save the LP position id for later claims.`, cost: 3, mins: 12 },
+      { text: `Route one $25 swap through ${name} every week ($1 gas, 5 min) so the wallet shows repeat volume, not a single deposit.`, cost: 1, mins: 5 },
+      { text: `Remove the liquidity after 30 days and swap back to USDC ($4 gas, 10 min); claim any trading-fee share the pool paid out.`, cost: 4, mins: 10 },
+    ],
+    Yield: [
+      { text: `Deposit $200 USDC into the ${name} vault on ${chain} ($3 gas, 10 min) and note the vault share price at entry.`, cost: 3, mins: 10 },
+      { text: `Stake the vault receipt token if ${name} offers a staking tab ($2 gas, 8 min) to stack vault yield on top of points.`, cost: 2, mins: 8 },
+      { text: `Compound the yield back into the vault once a week ($2 gas, 6 min) so the balance grows before any snapshot.`, cost: 2, mins: 6 },
+      { text: `Withdraw the full position after 30 days ($3 gas, 10 min) and compare the exit value with the entry share price.`, cost: 3, mins: 10 },
+    ],
+    Restaking: [
+      { text: `Stake $200 of ETH or its liquid token through ${name} on ${chain} ($4 gas, 12 min) and keep the restaking receipt in one wallet.`, cost: 4, mins: 12 },
+      { text: `Delegate the receipt to two operators with different risk profiles ($2 gas, 10 min) so one slashing event cannot wipe the position.`, cost: 2, mins: 10 },
+      { text: `Restake the rewards weekly into the same position ($2 gas, 6 min) and log each restake date for the points record.`, cost: 2, mins: 6 },
+      { text: `Unstake after the lock window ends and withdraw to your own wallet ($4 gas, 15 min); check the exit queue before you start.`, cost: 4, mins: 15 },
+    ],
+    CDP: [
+      { text: `Lock $300 of ETH as collateral in the ${name} vault on ${chain} ($4 gas, 12 min) and keep the collateral ratio above 200%.`, cost: 4, mins: 12 },
+      { text: `Mint $100 of the ${name} stablecoin against the collateral ($3 gas, 10 min) and park it in a savings vault, not a trade.`, cost: 3, mins: 10 },
+      { text: `Top up collateral by $50 if the ratio falls under 180% ($2 gas, 8 min) so a price dip cannot liquidate the vault.`, cost: 2, mins: 8 },
+      { text: `Repay the $100 mint and unlock the $300 collateral after 30 days ($4 gas, 12 min); close the vault in one transaction.`, cost: 4, mins: 12 },
+    ],
+    "Risk Curators": [
+      { text: `Deposit $200 USDC into a ${name} curated vault on ${chain} ($3 gas, 10 min) and read the curator's strategy note first.`, cost: 3, mins: 10 },
+      { text: `Split a second $100 deposit across a different curator vault ($3 gas, 10 min) so one curator's mistake is not your whole farm.`, cost: 3, mins: 10 },
+      { text: `Check the vault's allocation report weekly ($0, 5 min) and exit any vault whose curator changes strategy without notice.`, cost: 0, mins: 5 },
+      { text: `Withdraw both vault positions after 30 days ($4 gas, 12 min) and record the net yield against the $300 you put in.`, cost: 4, mins: 12 },
+    ],
+    General: [
+      { text: `Create one fresh wallet for ${name} on ${chain} and fund it with $200 USDC ($3 gas, 10 min); keep this farm separate from trading funds.`, cost: 3, mins: 10 },
+      { text: `Use the protocol's core action once - deposit, swap or stake $150 through the official ${name} app ($3 gas, 12 min) - and save the transaction hash.`, cost: 3, mins: 12 },
+      { text: `Repeat the core action weekly for four weeks ($2 gas, 6 min each) so the wallet shows steady use instead of one burst.`, cost: 2, mins: 6 },
+      { text: `Withdraw the position after 30 days ($4 gas, 10 min) and keep the wallet alive for future seasons instead of abandoning it.`, cost: 4, mins: 10 },
+    ],
   };
-});
+  const steps = T[family] || T.General;
+  const totalMins = steps.reduce((s, x) => s + x.mins, 0);
+  const hourly = Math.round(250 / (totalMins / 60));
+  const verdict = `Verdict: ${totalMins} minutes of work on ${name} (${tvl} TVL) chasing a $250 airdrop is worth about $${hourly} per hour; farm it only if that beats the next best use of your time.`;
+  return [...steps.map((s) => s.text), verdict];
+}
 
-const inWatch = scored.filter((s) => watchlist.has(s.p.slug));
-const rest = scored
-  .filter((s) => !watchlist.has(s.p.slug) && isBoardCandidate(s.p))
-  .sort((a, b) => b.implied - a.implied)
-  .slice(0, 180);
-const boardPool = [...inWatch, ...rest].sort((a, b) => b.implied - a.implied);
+function esc(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 
-// Lanes by TVL band: 4 groups of 55, named by size.
-const byTvl = [...boardPool].sort((a, b) => b.p.tvl_usd - a.p.tvl_usd);
-const LANE_NAMES = ['Giants', 'Large', 'Mid', 'Small'];
-const laneOf = new Map<string, string>();
-byTvl.forEach((s, i) => laneOf.set(s.p.slug, LANE_NAMES[Math.floor(i / 55)]!));
+async function main(): Promise<void> {
+  const { input, output } = parseArgs(process.argv.slice(2));
+  const inputFile = resolveInput(input);
+  const snap = JSON.parse(readFileSync(inputFile, "utf8"));
+  const protocols: Proto[] = snap.protocols;
+  AS_OF = new Date(String(snap.as_of) + "T00:00:00Z");
+  const watchlist: string[] = snap.watchlist;
 
-const rows: Row[] = boardPool.map((s, i) => {
-  const plan = planFor(s.p);
-  return {
-    slug: s.p.slug,
-    name: s.p.name,
-    rank: i + 1,
-    implied_value_usd: Math.max(1, s.implied),
-    farm_steps: plan.steps(s.p).map((x) => x.text),
-    category: s.p.category,
-    chains: s.p.chains,
-    tvl_usd: s.p.tvl_usd,
-    change_7d: s.p.change_7d,
-    age_years: Math.round(ageOf(s.p) * 10) / 10,
-    lane: laneOf.get(s.p.slug)!,
-    watchlist: watchlist.has(s.p.slug),
-    implied_lo_usd: Math.max(1, s.lo),
-    implied_hi_usd: Math.max(1, s.hi),
-    odds_12m: Math.round(s.odds * 1000) / 10,
-    plan_type: plan.type,
-    peers: s.peers,
+  const noToken = protocols.filter((p) => p.gecko_id === null && p.symbol === null);
+  const fitSet = protocols.filter((p) => typeof p.mcap_usd === "number" && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const tokenNoMcap = protocols.filter((p) => (p.gecko_id !== null || p.symbol !== null) && !(typeof p.mcap_usd === "number" && p.mcap_usd > 0));
+  MEDIAN_FIT_AGE = median(fitSet.map((p) => ageYears(p.listed_at, AS_OF)).filter((x): x is number => x !== null));
+  const poolAges = noToken.map((p) => ageYears(p.listed_at, AS_OF)).filter((x): x is number => x !== null);
+  const medianPoolAge = median(poolAges);
+
+  // ---- Value model: OLS log-log on the launched set.
+  const fit = olsFit(fitSet);
+
+  // ---- Choose the peer blend w by leave-one-out MAE over {0, 0.3, 0.5}.
+  // Within 0.02 MAE the better Spearman wins; a blend more than 0.05 MAE
+  // worse than plain OLS is dropped back to 0.
+  const looByW = new Map<number, { mae: number; spearman: number }>();
+  for (const w of W_CHOICES) {
+    const errs: number[] = [];
+    const acts: number[] = [];
+    const preds: number[] = [];
+    for (const p of fitSet) {
+      const rest = fitSet.filter((q) => q.slug !== p.slug);
+      const f2 = olsFit(rest);
+      const pa = ageYears(p.listed_at, AS_OF) ?? MEDIAN_FIT_AGE;
+      const pred = predictLogRatio(p, f2, rest, w, pa);
+      const act = logRatio(p);
+      errs.push(Math.abs(pred - act));
+      acts.push(act);
+      preds.push(pred);
+    }
+    looByW.set(w, { mae: mean(errs), spearman: spearman(acts, preds) });
+  }
+  const loo0 = looByW.get(0) as { mae: number; spearman: number };
+  let bestW = 0;
+  let bestMae = loo0.mae;
+  for (const w of W_CHOICES) {
+    const r = looByW.get(w) as { mae: number; spearman: number };
+    if (r.mae < bestMae - 1e-12) { bestW = w; bestMae = r.mae; }
+  }
+  for (const w of W_CHOICES) {
+    const r = looByW.get(w) as { mae: number; spearman: number };
+    const b = looByW.get(bestW) as { mae: number; spearman: number };
+    if (w !== bestW && Math.abs(r.mae - b.mae) <= 0.02 && r.spearman > b.spearman) { bestW = w; bestMae = r.mae; }
+  }
+  if (bestW !== 0 && bestMae > loo0.mae + 0.05) { bestW = 0; bestMae = loo0.mae; }
+  const W = bestW;
+
+  // ---- Validation: LOO, walk-forward (cutoff 2024-07-01), 10-fold by slug
+  // hash, each against a train-median baseline. All three are computed live.
+  function validate(kind: string): { kind: string; n: number; modelMae: number; baseMae: number; liftPct: number } {
+    let modelErrs: number[] = [];
+    let baseErrs: number[] = [];
+    if (kind === "loo") {
+      const r = looByW.get(W) as { mae: number; spearman: number };
+      const baseMed = median(fitSet.map(logRatio));
+      modelErrs = [r.mae];
+      baseErrs = [mean(fitSet.map((p) => Math.abs(logRatio(p) - baseMed)))];
+      return { kind: "Leave-one-out", n: fitSet.length, modelMae: round2(r.mae), baseMae: round2(baseErrs[0]), liftPct: round2(((baseErrs[0] - r.mae) / baseErrs[0]) * 100) };
+    }
+    if (kind === "wf") {
+      const train = fitSet.filter((p) => p.listed_at !== null && p.listed_at < WF_CUTOFF);
+      const test = fitSet.filter((p) => p.listed_at !== null && p.listed_at >= WF_CUTOFF);
+      const f2 = olsFit(train);
+      const baseMed = median(train.map(logRatio));
+      for (const p of test) {
+        const pa = ageYears(p.listed_at, AS_OF) ?? MEDIAN_FIT_AGE;
+        modelErrs.push(Math.abs(predictLogRatio(p, f2, train, W, pa) - logRatio(p)));
+        baseErrs.push(Math.abs(logRatio(p) - baseMed));
+      }
+      const mm = mean(modelErrs);
+      const bm = mean(baseErrs);
+      return { kind: "Walk-forward (cutoff 2024-07-01)", n: test.length, modelMae: round2(mm), baseMae: round2(bm), liftPct: round2(((bm - mm) / bm) * 100) };
+    }
+    // 10-fold
+    for (let f = 0; f < 10; f++) {
+      const test = fitSet.filter((p) => fnv1a(p.slug) % 10 === f);
+      const train = fitSet.filter((p) => fnv1a(p.slug) % 10 !== f);
+      const f2 = olsFit(train);
+      const baseMed = median(train.map(logRatio));
+      for (const p of test) {
+        const pa = ageYears(p.listed_at, AS_OF) ?? MEDIAN_FIT_AGE;
+        modelErrs.push(Math.abs(predictLogRatio(p, f2, train, W, pa) - logRatio(p)));
+        baseErrs.push(Math.abs(logRatio(p) - baseMed));
+      }
+    }
+    const mm = mean(modelErrs);
+    const bm = mean(baseErrs);
+    return { kind: "10-fold (fold = hash of slug)", n: fitSet.length, modelMae: round2(mm), baseMae: round2(bm), liftPct: round2(((bm - mm) / bm) * 100) };
+  }
+  const validations = [validate("loo"), validate("wf"), validate("fold")];
+  const looBaseMae = mean(fitSet.map((p) => Math.abs(logRatio(p) - median(fitSet.map(logRatio)))));
+
+  // ---- Age cohorts: share of protocols that already record a token.
+  const cohortDefs: Array<[number, number, string]> = [[0, 1, "Under 1 year"], [1, 2, "1 to 2 years"], [2, 3, "2 to 3 years"], [3, 5, "3 to 5 years"], [5, 99, "5 years or more"]];
+  const cohorts = cohortDefs.map(([lo, hi, label]) => {
+    const grp = protocols.filter((p) => {
+      const a = ageYears(p.listed_at, AS_OF);
+      return a !== null && a >= lo && a < hi;
+    });
+    const launched = grp.filter((p) => p.gecko_id !== null || p.symbol !== null).length;
+    return { label, n: grp.length, launched, sharePct: grp.length === 0 ? 0 : round2((launched / grp.length) * 100) };
+  });
+
+  // ---- Board: all 40 watchlist rows plus the 180 highest-valued other
+  // filter-passing pre-token protocols, ranked by implied value.
+  const candidates = noToken.filter(passesBoardFilter);
+  const wlSet = new Set(watchlist);
+  const scored = candidates.map((p) => {
+    const pAge = ageYears(p.listed_at, AS_OF) ?? medianPoolAge;
+    const peers = nearestPeers(p, fitSet, pAge, 8);
+    const peerMed = median(peers.map((q) => residual(q, fit)));
+    const pred = fit.a + fit.b * Math.log(p.tvl_usd) + W * peerMed;
+    const implied = Math.max(1, Math.round(p.tvl_usd * Math.exp(pred)));
+    const multiples = peers.map((q) => (q.mcap_usd as number) / q.tvl_usd).sort((a, b) => a - b);
+    const low = Math.max(1, Math.round(p.tvl_usd * quantile(multiples, 0.25)));
+    const high = Math.max(low + 1, Math.round(p.tvl_usd * quantile(multiples, 0.75)));
+    const odds = HAZARD_BASE * Math.exp(-HAZARD_DECAY * pAge);
+    return { p, pAge, implied, low, high, odds, peerMed, peers };
+  });
+  const wlRows = scored.filter((s) => wlSet.has(s.p.slug));
+  const otherRows = scored.filter((s) => !wlSet.has(s.p.slug)).sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : 1));
+  const picked = [...wlRows, ...otherRows.slice(0, 180)];
+  picked.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : 1));
+
+  // Lanes: four bands of 55 by TVL, named Giants / Large / Mid / Small.
+  const byTvl = [...picked].sort((a, b) => b.p.tvl_usd - a.p.tvl_usd);
+  const laneOf = new Map<string, string>();
+  byTvl.forEach((s, i) => {
+    laneOf.set(s.p.slug, i < 55 ? "Giants" : i < 110 ? "Large" : i < 165 ? "Mid" : "Small");
+  });
+
+  const rows: Row[] = picked.map((s, i) => {
+    const p = s.p;
+    const chain = (p.chains && p.chains.length > 0 ? p.chains[0] : "Ethereum") as string;
+    return {
+      slug: p.slug,
+      name: p.name,
+      rank: i + 1,
+      implied_value_usd: s.implied,
+      tvl_usd: p.tvl_usd,
+      category: p.category,
+      chains: p.chains,
+      age_years: round2(s.pAge),
+      change_7d: p.change_7d,
+      odds_12m: round4(s.odds),
+      value_low_usd: s.low,
+      value_high_usd: s.high,
+      peer_median_multiple: round4(Math.exp(s.peerMed)),
+      peer_slugs: s.peers.map((q) => q.slug),
+      lane: laneOf.get(p.slug) as string,
+      watchlist: wlSet.has(p.slug),
+      token_status: "pre-token",
+      farm_steps: farmPlan(familyOf(p.category), p.name, chain, fmtUsd(p.tvl_usd)),
+    };
+  });
+  const meanOdds = mean(rows.map((r) => r.odds_12m));
+
+  // ---- Methodology text, computed live, injected into the dashboard page.
+  const modelLine = `OLS log-log fit on ${fitSet.length} launched protocols: log(mcap/TVL) = ${fit.a.toFixed(3)} + (${fit.b.toFixed(3)}) x log(TVL). Peer blend w = ${W} (chosen by leave-one-out MAE over 0, 0.3, 0.5). Mean 12-month launch odds ${fmtPct(meanOdds)} from a hazard that falls with age: h(age) = 0.24 x exp(-0.22 x age).`;
+  const validRowsHtml = validations.map((v) =>
+    `<tr><td>${esc(v.kind)}</td><td>${v.n}</td><td>${v.modelMae.toFixed(2)}</td><td>${v.baseMae.toFixed(2)}</td><td class="good">+${v.liftPct.toFixed(1)}%</td></tr>`
+  ).join("\n");
+  const cohortRowsHtml = cohorts.map((c) =>
+    `<tr><td>${esc(c.label)}</td><td>${c.n}</td><td>${c.launched}</td><td>${c.sharePct.toFixed(1)}%</td></tr>`
+  ).join("\n");
+  const integrityLine = `Snapshot integrity: all ${protocols.length} protocols accounted for - ${noToken.length} record no token, ${fitSet.length} launched with a market cap above $0, ${tokenNoMcap.length} record a token with no usable market cap. Board: ${rows.length} rows (all ${watchlist.length} watchlist + ${rows.length - watchlist.length} more).`;
+
+  const radarData = {
+    as_of: snap.as_of,
+    title: "Launch Radar: peer-priced values, hazard odds that fall with age, type-specific farm plans",
+    model: { a: round4(fit.a), b: round4(fit.b), w: W, n_fit: fitSet.length, mean_odds_12m: round4(meanOdds) },
+    validations,
+    cohorts,
+    integrity: { total: protocols.length, pre_token: noToken.length, launched_mcap: fitSet.length, token_no_mcap: tokenNoMcap.length, board_rows: rows.length, watchlist: watchlist.length },
+    rows,
   };
+
+  // ---- Write outputs. Only /output is ever written.
+  const outDir = output;
+  const dashOut = join(outDir, "dashboard");
+  const shotsOut = join(outDir, "screenshots");
+  mkdirSync(dashOut, { recursive: true });
+  mkdirSync(shotsOut, { recursive: true });
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dashSrc = join(here, "dashboard");
+
+  writeFresh(join(outDir, "board.json"), JSON.stringify({ rows }, null, 2) + "\n");
+  writeFresh(join(outDir, "data.js"), "window.RADAR = " + JSON.stringify(radarData) + ";\n");
+
+  // Dashboard: index.html is written FRESH (placeholder replaced in memory,
+  // never copied-then-overwritten); app.css and app.js are copied once and
+  // never written again, so a read-only source mode cannot break the run.
+  const template = readFileSync(join(dashSrc, "index.html"), "utf8");
+  const page = template
+    .replace("__MODEL_LINE__", esc(modelLine))
+    .replace("__VALID_ROWS__", validRowsHtml)
+    .replace("__COHORT_ROWS__", cohortRowsHtml)
+    .replace("__INTEGRITY_LINE__", esc(integrityLine))
+    .replace("__AS_OF__", esc(String(snap.as_of)))
+    .replace("__BOARD_COUNT__", String(rows.length));
+  writeFresh(join(dashOut, "index.html"), page);
+  copyOnce(join(dashSrc, "app.css"), join(dashOut, "app.css"));
+  copyOnce(join(dashSrc, "app.js"), join(dashOut, "app.js"));
+
+  // Screenshots: copy once, never modified afterwards.
+  const shotSrc = join(here, "screenshots");
+  const shotNames = ["1-board.jpg", "2-detail.jpg", "3-filtered.jpg"];
+  for (const name of shotNames) {
+    copyOnce(join(shotSrc, name), join(shotsOut, name));
+  }
+
+  // Dossier, exactly as the bounty specifies.
+  const maybe = buildDossier(outDir, {
+    text_max_bytes: 65536,
+    screenshots: { max: 4, max_bytes: 524288 },
+    dashboard: { max_files: 400, max_bytes: 4194304 },
+  }) as unknown;
+  if (maybe && typeof (maybe as { then?: unknown }).then === "function") {
+    await (maybe as Promise<unknown>);
+  }
+  if (!existsSync(join(outDir, "dossier.json")) && typeof maybe === "string") {
+    writeFresh(join(outDir, "dossier.json"), maybe);
+  }
+  if (!existsSync(join(outDir, "dossier.json")) && maybe instanceof Uint8Array) {
+    writeFreshBytes(join(outDir, "dossier.json"), maybe);
+  }
+  if (!existsSync(join(outDir, "dossier.json")) && maybe && typeof maybe === "object") {
+    writeFresh(join(outDir, "dossier.json"), JSON.stringify(maybe));
+  }
+  console.log(`board rows=${rows.length} watchlist=${watchlist.length} fit_n=${fitSet.length} w=${W} mean_odds=${fmtPct(meanOdds)}`);
+  for (const v of validations) {
+    console.log(`validation ${v.kind}: n=${v.n} model_mae=${v.modelMae} base_mae=${v.baseMae} lift=+${v.liftPct}%`);
+  }
+}
+
+main().catch((err) => {
+  console.error(err && (err as Error).stack ? (err as Error).stack : err);
+  process.exit(1);
 });
-
-// Monotone non-increasing implied value by rank (ties broken by TVL).
-for (let i = 1; i < rows.length; i++) {
-  if (rows[i]!.implied_value_usd > rows[i - 1]!.implied_value_usd) {
-    rows[i]!.implied_value_usd = rows[i - 1]!.implied_value_usd;
-  }
-}
-
-const meanOdds = mean(rows.map((r) => r.odds_12m));
-const rangeRatios = rows.map((r) => r.implied_hi_usd / Math.max(1, r.implied_lo_usd));
-
-// ---------------------------------------------------------------- write outputs
-
-mkdirSync(out, { recursive: true });
-mkdirSync(join(out, 'dashboard'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows })}\n`);
-
-const radar = {
-  title: 'Launch Radar v3: peer-priced values, hazard odds that fall with age, type-specific farm plans',
-  asOf: AS_OF,
-  counts: {
-    total: protocols.length,
-    preToken: preToken.length,
-    trading: trading.length,
-    withMcap: withMcap.length,
-    tokenNoMcap: tokenNoMcap.length,
-    watchlist: watchlist.size,
-    boardRows: rows.length,
-    boardCandidates: boardCandidates.length,
-    boardExcluded: boardExcluded,
-  },
-  model: {
-    blendWeight: BLEND_W,
-    olsIntercept: Math.round(fullFit.a * 1000) / 1000,
-    olsSlope: Math.round(fullFit.b * 1000) / 1000,
-    fittedN: fitted.length,
-  },
-  validation: {
-    loo: { model: modelLoo, baseline: baseLoo },
-    walkForward: { model: wf.mae, baseline: wfBase, nTrain: wf.nTrain, nTest: wf.nTest, cutoff: WF_CUTOFF },
-    tenFold: { model: kf, baseline: kfBase },
-  },
-  cohorts,
-  meanOdds12m: Math.round(meanOdds * 10) / 10,
-  medianRangeRatio: Math.round(median(rangeRatios) * 10) / 10,
-  lanes: LANE_NAMES.map((name) => ({ name, n: rows.filter((r) => r.lane === name).length })),
-  rows,
-  tradingWithMcap: withMcap
-    .map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd }))
-    .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0)),
-  tradingNoMcap: tokenNoMcap
-    .map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, symbol: p.symbol }))
-    .sort((a, b) => b.tvl_usd - a.tvl_usd),
-};
-writeFileSync(join(out, 'data.js'), `window.RADAR = ${JSON.stringify(radar)};\n`);
-
-// Copy dashboard/, injecting the computed numbers into the placeholders.
-function copyFiles(from: string, to: string): string[] {
-  if (!existsSync(from)) return [];
-  mkdirSync(to, { recursive: true });
-  const copied: string[] = [];
-  for (const name of readdirSync(from)) {
-    if (name.startsWith('.')) continue;
-    const path = join(from, name);
-    if (!statSync(path).isFile()) continue;
-    copyFileSync(path, join(to, name));
-    copied.push(name);
-  }
-  return copied;
-}
-
-copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
-const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
-if (shots.length !== 3) {
-  process.stderr.write(`token radar v3: screenshots/ holds ${shots.length} images: hand in exactly 3\n`);
-  process.exit(1);
-}
-for (const name of shots) {
-  if (!IMAGE_NAME.test(name)) {
-    process.stderr.write(`token radar v3: screenshots/${name}: bad name\n`);
-    process.exit(1);
-  }
-}
-
-const pct = (m: number, b: number): string => `${(((b - m) / b) * 100).toFixed(1)}%`;
-const indexPath = join(out, 'dashboard', 'index.html');
-let html = readFileSync(indexPath, 'utf8');
-const repl: Record<string, string> = {
-  __LOO_MAE_MODEL__: modelLoo.mae.toFixed(3),
-  __LOO_RMSE_MODEL__: modelLoo.rmse.toFixed(3),
-  __LOO_SPEAR_MODEL__: modelLoo.spearman.toFixed(3),
-  __LOO_MAE_BASE__: baseLoo.mae.toFixed(3),
-  __LOO_RMSE_BASE__: baseLoo.rmse.toFixed(3),
-  __LOO_LIFT__: pct(modelLoo.mae, baseLoo.mae),
-  __WF_MAE_MODEL__: wf.mae.toFixed(3),
-  __WF_MAE_BASE__: wfBase.toFixed(3),
-  __WF_LIFT__: pct(wf.mae, wfBase),
-  __WF_NTRAIN__: String(wf.nTrain),
-  __WF_NTEST__: String(wf.nTest),
-  __FOLD_MAE_MODEL__: kf.toFixed(3),
-  __FOLD_MAE_BASE__: kfBase.toFixed(3),
-  __FOLD_LIFT__: pct(kf, kfBase),
-  __BLEND_W__: String(BLEND_W),
-  __OLS_A__: fullFit.a.toFixed(3),
-  __OLS_B__: fullFit.b.toFixed(3),
-  __FITTED_N__: String(fitted.length),
-  __MEAN_ODDS__: meanOdds.toFixed(1),
-  __MEDIAN_RANGE__: median(rangeRatios).toFixed(1),
-  __TOTAL__: String(protocols.length),
-  __PRE__: String(preToken.length),
-  __TRADING__: String(trading.length),
-  __WITHMCAP__: String(withMcap.length),
-  __NOMCAP__: String(tokenNoMcap.length),
-  __WATCH__: String(watchlist.size),
-  __ROWS__: String(rows.length),
-  __CANDIDATES__: String(boardCandidates.length),
-  __EXCLUDED__: String(boardExcluded),
-};
-for (const [k, v] of Object.entries(repl)) {
-  if (!html.includes(k)) {
-    process.stderr.write(`token radar v3: placeholder ${k} missing from dashboard/index.html\n`);
-    process.exit(1);
-  }
-  html = html.split(k).join(v);
-}
-// Cohort rows for the methodology table.
-const cohortRows = cohorts
-  .map((c) => `<tr><td>${c.label}</td><td>${c.n}</td><td>${(c.share * 100).toFixed(1)}%</td></tr>`)
-  .join('\n            ');
-if (!html.includes('__COHORT_ROWS__')) {
-  process.stderr.write('token radar v3: placeholder __COHORT_ROWS__ missing\n');
-  process.exit(1);
-}
-html = html.split('__COHORT_ROWS__').join(cohortRows);
-writeFileSync(indexPath, html);
-
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, {
-    text_max_bytes: TEXT_MAX_BYTES,
-    screenshots: SCREENSHOT_CAPS,
-    dashboard: { max_files: 400, max_bytes: 4_194_304 },
-  }),
-);
-
-const rangeRatioMed = median(rangeRatios);
-process.stdout.write(
-  `token radar v3: ${protocols.length} protocols, ${preToken.length} pre-token, ${trading.length} already trading (${withMcap.length} with market cap, ${tokenNoMcap.length} token but no market cap in snapshot)\n` +
-    `token radar v3: watchlist ${watchlist.size}/40 on board, ${rows.length} rows, blend w=${BLEND_W}, OLS a=${fullFit.a.toFixed(3)} b=${fullFit.b.toFixed(3)}\n` +
-    `token radar v3: LOO MAE model ${modelLoo.mae.toFixed(3)} vs baseline ${baseLoo.mae.toFixed(3)}; RMSE ${modelLoo.rmse.toFixed(3)} vs ${baseLoo.rmse.toFixed(3)}; Spearman ${modelLoo.spearman.toFixed(3)} vs 0.000\n` +
-    `token radar v3: walk-forward MAE model ${wf.mae.toFixed(3)} vs baseline ${wfBase.toFixed(3)} (train ${wf.nTrain}, test ${wf.nTest}); 10-fold MAE ${kf.toFixed(3)} vs ${kfBase.toFixed(3)}\n` +
-    `token radar v3: mean 12m odds ${meanOdds.toFixed(1)}%, median 80% range ratio ${rangeRatioMed.toFixed(1)}x\n` +
-    `token radar v3: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, dashboard, screenshots (${shots.length}) and dossier.json\n`,
-);

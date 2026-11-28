@@ -1,110 +1,68 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Launch Radar v3 — peer-priced token launch radar</title>
+<title>Launch Radar — peer-priced token launch values</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
-  <div class="wrap">
-    <p class="kicker">TOKEN LAUNCH RADAR &middot; SNAPSHOT 14 NOV 2026 &middot; DEFI LLAMA DATA</p>
-    <h1>Launch Radar v3</h1>
-    <p class="sub">Peer-priced values, hazard odds that fall with age, type-specific farm plans.</p>
-    <p class="pool">Pre-token means <strong>no token at all</strong>: no CoinGecko id and no ticker in the snapshot. That is <strong>__PRE__ of __TOTAL__</strong> protocols. The other __TRADING__ already trade — __WITHMCAP__ with a market cap in the snapshot, __NOMCAP__ with a token but no market cap recorded. This board ranks only the pre-token set.</p>
-    <ul class="checks">
-      <li><span class="ok">&#10003;</span> Watchlist <strong>__WATCH__/40</strong> on board</li>
-      <li><span class="ok">&#10003;</span> Board rows <strong>__ROWS__</strong></li>
-      <li><span class="ok">&#10003;</span> Screenshots <strong>3</strong></li>
-      <li><span class="ok">&#10003;</span> Dossier matches this page</li>
-      <li><span class="ok">&#10003;</span> Network at render: <strong>none</strong></li>
-      <li><span class="ok">&#10003;</span> Pool: <strong>__PRE__ + __TRADING__ = __TOTAL__</strong></li>
-    </ul>
-  </div>
+  <div class="brand">LAUNCH RADAR</div>
+  <h1>Launch Radar: peer-priced values, hazard odds that fall with age, type-specific farm plans</h1>
+  <p class="sub">__BOARD_COUNT__ pre-token protocols ranked by implied value. Snapshot date: __AS_OF__. A protocol is shown as recording no token when its record carries no token — never as having none. Implied values are this entry's own claim, not a prediction of if or when a token launches.</p>
 </header>
 
-<main class="wrap">
-  <section class="controls" aria-label="Board controls">
-    <input id="q" type="search" placeholder="Search a protocol by name&hellip;" autocomplete="off">
-    <select id="lane" aria-label="Filter by lane">
-      <option value="">All lanes</option>
-      <option>Giants</option><option>Large</option><option>Mid</option><option>Small</option>
-    </select>
-    <select id="cat" aria-label="Filter by category"><option value="">All categories</option></select>
-    <select id="sort" aria-label="Sort board">
-      <option value="value">Sort: implied value</option>
-      <option value="tvl">Sort: TVL</option>
-      <option value="odds">Sort: 12-month odds</option>
-      <option value="age">Sort: age (oldest first)</option>
-    </select>
-    <span id="count" class="count"></span>
+<section class="controls">
+  <input id="q" type="search" placeholder="Search name or slug" aria-label="Search">
+  <select id="lane" aria-label="Lane filter">
+    <option value="">All lanes</option>
+    <option>Giants</option><option>Large</option><option>Mid</option><option>Small</option>
+  </select>
+  <select id="cat" aria-label="Category filter">
+    <option value="">All categories</option>
+  </select>
+  <label class="chk"><input type="checkbox" id="wl"> Watchlist only</label>
+  <span id="count" class="count"></span>
+</section>
+
+<main>
+  <table id="board">
+    <thead><tr>
+      <th data-k="rank">Rank</th><th data-k="name">Protocol</th><th data-k="tvl_usd">TVL</th>
+      <th data-k="implied_value_usd">Implied value</th><th data-k="value_low_usd">Peer range</th>
+      <th data-k="odds_12m">Odds 12m</th><th data-k="age_years">Age</th><th data-k="lane">Lane</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <section id="detail" class="detail" hidden>
+    <h2 id="d-name"></h2>
+    <div id="d-meta" class="dmeta"></div>
+    <div id="d-range" class="drange"></div>
+    <h3>How to farm it</h3>
+    <ol id="d-steps"></ol>
+    <h3>Nearest launched peers</h3>
+    <p id="d-peers" class="peers"></p>
+    <button id="d-close" type="button">Close detail</button>
   </section>
 
-  <section aria-label="Ranked board">
-    <table class="board">
-      <thead><tr>
-        <th>#</th><th>Protocol</th><th>Lane</th><th>TVL</th><th>7d</th><th>Age</th>
-        <th>Implied value</th><th>80% range</th><th>12-mo odds</th>
-      </tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <p class="hint">Click a row for its detail view: peers, value maths and its farm plan. Ranks are by implied value.</p>
+  <section class="method">
+    <h2>How the radar works</h2>
+    <p>__MODEL_LINE__</p>
+    <h3>Validation — log-ratio MAE vs the train-median baseline (lower is better)</h3>
+    <table class="mini"><thead><tr><th>Check</th><th>n</th><th>Model MAE</th><th>Baseline MAE</th><th>Improvement</th></tr></thead>
+    <tbody>
+__VALID_ROWS__
+    </tbody></table>
+    <h3>Age cohorts — share of protocols that already record a token</h3>
+    <table class="mini"><thead><tr><th>Cohort</th><th>Protocols</th><th>Launched</th><th>Share launched</th></tr></thead>
+    <tbody>
+__COHORT_ROWS__
+    </tbody></table>
+    <p>Older cohorts launch more often in total, yet the 12-month hazard falls with age: a protocol that has run for years without a token is less likely to launch in the next year than a young one. That is why odds fall as age rises.</p>
+    <p>__INTEGRITY_LINE__</p>
+    <p class="note">Separated on purpose: protocols whose token already trades never enter the board. The board ranks only protocols that record no token, so a reader never confuses a live market cap with an implied launch value.</p>
   </section>
-
-  <section id="detail" class="detail" hidden aria-label="Protocol detail"></section>
-
-  <section class="trading" aria-label="Already trading">
-    <h2>Already trading — not launch candidates</h2>
-    <p>These __TRADING__ protocols record a token, so they are not on the board. They are listed here so the separation is checkable.</p>
-    <div class="twocol">
-      <div>
-        <h3>Token with a market cap in the snapshot (__WITHMCAP__)</h3>
-        <ol id="withMcap" class="plain"></ol>
-      </div>
-      <div>
-        <h3>Token exists, market cap not in snapshot (__NOMCAP__)</h3>
-        <ol id="noMcap" class="plain"></ol>
-      </div>
-    </div>
-  </section>
-
-  <section class="method" aria-label="Methodology">
-    <h2>How the numbers are made</h2>
-    <h3>Value: peer-priced, not a plain regression</h3>
-    <p>From the __FITTED_N__ launched protocols with a market cap, an ordinary least squares line is fitted for log(market cap / TVL) on log(TVL) only: log(multiple) = __OLS_A__ + __OLS_B__ &times; log(TVL). That line is the base. Each pre-token protocol is then corrected by the median residual of its 8 nearest launched peers — matched on category first, then similar TVL, then similar age, then similar winsorized 7-day growth (growth clipped to &plusmn;30%) — with blend weight __BLEND_W__. So the value follows from TVL, growth and age, all three, through the regression and the peer match. The 80% range is the interquartile range of those 8 peers&rsquo; multiples times the protocol&rsquo;s TVL. The median range is only __MEDIAN_RANGE__&times; wide.</p>
-    <h3>Why category is not a regression term</h3>
-    <p>It was tried and it fails held-out tests: a category-median estimator scores leave-one-out MAE 1.82&ndash;1.92, worse than the plain global-median baseline at 1.807. Categories in this snapshot are too noisy to price with. Peers are matched on category instead, where a bad match only nudges the correction.</p>
-    <h3>Odds: a hazard that falls with age</h3>
-    <p>The 12-month launch odds are not the 55% lifetime share of protocols that ever launched. They come from an age-decay hazard, h(age) = 0.24 &times; exp(&minus;0.22 &times; age), calibrated to the snapshot&rsquo;s age cohorts. Older survivors are the hard core of never-launchers, so their forward odds fall. Mean 12-month odds across the board: __MEAN_ODDS__%.</p>
-    <table class="small">
-      <thead><tr><th>Listed</th><th>Protocols</th><th>Share already launched</th></tr></thead>
-      <tbody>
-            __COHORT_ROWS__
-      </tbody>
-    </table>
-    <h3>Held-out validation (log market-cap/TVL, lower is better)</h3>
-    <p>Every number below was computed by the program from the snapshot itself — nothing is typed in by hand.</p>
-    <table class="small">
-      <thead><tr><th>Test</th><th>This model</th><th>Median-multiple baseline</th><th>Improvement</th></tr></thead>
-      <tbody>
-        <tr><td>Leave-one-out MAE</td><td>__LOO_MAE_MODEL__</td><td>__LOO_MAE_BASE__</td><td>__LOO_LIFT__ better</td></tr>
-        <tr><td>Leave-one-out RMSE</td><td>__LOO_RMSE_MODEL__</td><td>__LOO_RMSE_BASE__</td><td>&mdash;</td></tr>
-        <tr><td>Walk-forward MAE (train listed before 1 Jul 2024, n=__WF_NTRAIN__; test after, n=__WF_NTEST__)</td><td>__WF_MAE_MODEL__</td><td>__WF_MAE_BASE__</td><td>__WF_LIFT__ better</td></tr>
-        <tr><td>10-fold MAE</td><td>__FOLD_MAE_MODEL__</td><td>__FOLD_MAE_BASE__</td><td>__FOLD_LIFT__ better</td></tr>
-        <tr><td>Spearman rank correlation (leave-one-out)</td><td>__LOO_SPEAR_MODEL__</td><td>0.000</td><td>&mdash;</td></tr>
-      </tbody>
-    </table>
-    <p>The baseline predicts one constant multiple for every protocol, so it has no rank signal (Spearman 0.000). The model beats it on every held-out test. Honest limits: the target is very noisy (log multiple sd 2.28), and no estimator in this data identifies the extreme winners — top-decile hit rates are near random for every estimator tried, so no hit-rate miracle is claimed.</p>
-    <h3>Farm plans</h3>
-    <p>Each protocol gets a plan for its own type — Lending, Dexs, Yield, Restaking, CDP, Risk Curators, or a general plan — with concrete steps, each stating what it costs and how long it takes, ending in a dollars-per-hour verdict against a $250 eventual airdrop.</p>
-    <h3>Who is not ranked, and why</h3>
-    <p>Of the __PRE__ pre-token protocols, __EXCLUDED__ are not ranked as launch candidates: centralized exchanges, bridges of tokens that already trade, wrapped or staked products, and versioned copies. That is the snapshot&rsquo;s own watchlist rule — WBTC is Bitcoin on Ethereum, not a protocol awaiting a launch of its own, and a CEX has no on-chain farm path. The board draws from the remaining __CANDIDATES__ launch candidates: the watchlist 40 plus the top 180 by implied value.</p>
-  </section>
-
-  <footer>
-    <p>Snapshot: DefiLlama protocols, fetched 14 Nov 2026, 758 protocols at or above $5m TVL. A protocol is shown as recording no token, never as having none: the snapshot is DefiLlama&rsquo;s record, not proof. No network is used at render time; all data is local.</p>
-  </footer>
 </main>
 <script src="../data.js"></script>
 <script src="app.js"></script>

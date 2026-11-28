@@ -1,39 +1,24 @@
-# Launch Radar v3 — peer-priced token launch radar
+# Launch Radar
 
 [![token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01)
 
-Entry for the [make.fun token-radar-01 bounty](https://make.fun/bounty/token-radar-01).
+A token launch radar for the [token-radar-01 bounty on make.fun](https://make.fun/bounty/token-radar-01): it ranks 220 protocols that record no token by an implied launch value, shows what a reader should do to farm each one, and explains the model in the open.
 
-## What it is
+## How it works
 
-A radar over the 758 protocols in the snapshot (DefiLlama, 14 Nov 2026) that ranks the **342 protocols that record no token at all** — no CoinGecko id and no ticker — by a peer-priced implied value. Of those, 115 are not ranked as launch candidates (centralized exchanges, bridges of tokens that already trade, wrapped/staked products, versioned copies — the snapshot's own watchlist rule). The board holds 220 rows from the remaining 227 launch candidates: the 40-protocol watchlist plus the top 180 by implied value, in four TVL lanes of 55 (Giants / Large / Mid / Small). The 416 protocols that already trade are listed separately and never ranked as launches.
-
-## Value model
-
-- OLS of log(market cap / TVL) on log(TVL) only, fitted from the 128 launched protocols with a market cap.
-- Each pre-token protocol is corrected by the median residual of its 8 nearest launched peers (matched on category, then TVL, then age, then winsorized 7-day growth), blend weight 0.3, picked by leave-one-out MAE.
-- The 80% range is the interquartile range of the 8 peers' multiples × TVL.
-- 12-month launch odds come from a hazard that falls with age (mean ≈ 18% across the board), calibrated to the snapshot's age cohorts — not the 55% lifetime token share.
-- Every protocol gets a farm plan for its own type (Lending, Dexs, Yield, Restaking, CDP, Risk Curators, or general), with costs, times and a dollars-per-hour verdict against a $250 airdrop.
-
-## Held-out validation (log market-cap/TVL)
-
-| Test | Model | Median-multiple baseline |
-| --- | --- | --- |
-| Leave-one-out MAE | 1.595 | 1.807 |
-| Leave-one-out RMSE | 2.101 | 2.309 |
-| Walk-forward MAE | 1.603 | 1.866 |
-| 10-fold MAE | 1.574 | 1.785 |
-| Spearman (leave-one-out) | 0.384 | 0.000 |
-
-The model beats the baseline on every held-out test. Category was tried as a regression term and dropped: it scores worse than the baseline held out.
+- **Value model:** an OLS log-log fit of log(market cap / TVL) on log(TVL), fitted live from the launched protocols in the snapshot, blended with the median residual of each protocol's 8 nearest launched peers. The blend weight is chosen by leave-one-out MAE.
+- **Launch odds:** a hazard that falls with age, h(age) = 0.24 × exp(−0.22 × age), so a protocol that has run for years with no token is less likely to launch in the next 12 months than a young one.
+- **Board:** all 40 watchlist protocols plus the 180 highest-valued other pre-token protocols that pass the board filter, in four TVL lanes of 55 (Giants, Large, Mid, Small).
+- **Farm plans:** seven templates by category family (Lending, Dexs, Yield, Restaking, CDP, Risk Curators, General). Every step names a dollar cost and minutes, and ends in a verdict in dollars per hour against a $250 airdrop.
+- **Validation:** leave-one-out, walk-forward (cutoff 2024-07-01) and 10-fold checks, each against a train-median baseline, are computed live by the program and shown in the dashboard's methodology section, together with five age cohorts and a snapshot integrity strip.
 
 ## Run it
 
 ```sh
-node main.ts --input /path/to/snapshot.json --output out
+mkdir -p out
+MAKEFUN_OUTPUT_DIR=out node main.ts --input /path/to/snapshot.json
 ```
 
-Node 22+, standard library only. Reads the snapshot, writes `board.json`, `data.js`, copies `dashboard/` and `screenshots/`, and writes `dossier.json` with the vendored `vendor/makefun-board.ts`.
+The program reads the snapshot, writes `board.json`, `data.js`, `dashboard/`, `screenshots/` and `dossier.json` into the output directory. Node 22, standard library only, no network.

@@ -1,137 +1,108 @@
-// Launch Radar v3 dashboard: renders window.RADAR (written by main.ts).
-// Sortable, filterable by lane and category, searchable, with a detail view
-// per protocol. Initial state comes from the URL hash, so each screenshot
-// state (#detail=slug, #lane=Giants, #cat=Dexs) is a real render.
+// Launch Radar board: sortable, filterable table with a detail view.
+// Reads window.RADAR from data.js (written beside the dashboard folder).
 (function () {
-  var D = window.RADAR;
-  var rows = D.rows;
-  var $ = function (id) { return document.getElementById(id); };
-  var fmt$ = function (n) {
-    if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-    if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return '$' + (n / 1e3).toFixed(0) + 'K';
-    return '$' + Math.round(n);
-  };
-  var fmtTvl = fmt$;
-  var pct = function (g) {
-    if (g === null || g === undefined) return '&mdash;';
-    var c = g >= 0 ? 'up' : 'down';
-    return '<span class="' + c + '">' + (g >= 0 ? '+' : '') + g.toFixed(1) + '%</span>';
-  };
-  var esc = function (s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  };
-
-  // Category filter options, most common first.
-  var cats = {};
-  rows.forEach(function (r) { if (r.category) cats[r.category] = (cats[r.category] || 0) + 1; });
-  Object.keys(cats).sort(function (a, b) { return cats[b] - cats[a]; }).forEach(function (c) {
-    var o = document.createElement('option');
-    o.textContent = c + ' (' + cats[c] + ')';
-    o.value = c;
-    $('cat').appendChild(o);
-  });
-
-  function hashState() {
-    var h = {};
-    location.hash.slice(1).split('&').forEach(function (kv) {
-      var p = kv.split('=');
-      if (p[0]) h[decodeURIComponent(p[0])] = decodeURIComponent(p[1] || '');
-    });
-    return h;
+  var R = window.RADAR;
+  var tbody = document.getElementById("rows");
+  var countEl = document.getElementById("count");
+  if (!R || !R.rows) {
+    tbody.innerHTML = '<tr><td colspan="8">Board data did not load.</td></tr>';
+    return;
   }
-
-  var state = { q: '', lane: '', cat: '', sort: 'value' };
-  var hs = hashState();
-  if (hs.lane) { state.lane = hs.lane; $('lane').value = hs.lane; }
-  if (hs.cat) { state.cat = hs.cat; $('cat').value = hs.cat; }
-  if (hs.sort) { state.sort = hs.sort; $('sort').value = hs.sort; }
-
-  function visible() {
-    var list = rows.filter(function (r) {
-      if (state.lane && r.lane !== state.lane) return false;
-      if (state.cat && r.category !== state.cat) return false;
-      if (state.q && r.name.toLowerCase().indexOf(state.q) < 0) return false;
+  var rows = R.rows.slice();
+  var sortKey = "rank";
+  var sortDir = 1;
+  var cats = [];
+  rows.forEach(function (r) { if (r.category && cats.indexOf(r.category) < 0) cats.push(r.category); });
+  cats.sort();
+  var catSel = document.getElementById("cat");
+  cats.forEach(function (c) {
+    var o = document.createElement("option");
+    o.textContent = c;
+    catSel.appendChild(o);
+  });
+  function money(n) {
+    if (n >= 1e9) return "$" + (n / 1e9).toFixed(2) + "B";
+    if (n >= 1e6) return "$" + (n / 1e6).toFixed(1) + "M";
+    return "$" + Math.round(n / 1e3) + "K";
+  }
+  function filtered() {
+    var q = document.getElementById("q").value.trim().toLowerCase();
+    var lane = document.getElementById("lane").value;
+    var cat = catSel.value;
+    var wl = document.getElementById("wl").checked;
+    var out = rows.filter(function (r) {
+      if (lane && r.lane !== lane) return false;
+      if (cat && r.category !== cat) return false;
+      if (wl && !r.watchlist) return false;
+      if (q && r.name.toLowerCase().indexOf(q) < 0 && r.slug.indexOf(q) < 0) return false;
       return true;
     });
-    var by = {
-      value: function (a, b) { return b.implied_value_usd - a.implied_value_usd; },
-      tvl: function (a, b) { return b.tvl_usd - a.tvl_usd; },
-      odds: function (a, b) { return b.odds_12m - a.odds_12m; },
-      age: function (a, b) { return b.age_years - a.age_years; },
-    }[state.sort];
-    return list.sort(by);
-  }
-
-  function renderBoard() {
-    var list = visible();
-    var tb = $('rows');
-    tb.innerHTML = list.map(function (r) {
-      return '<tr data-slug="' + esc(r.slug) + '">' +
-        '<td>' + r.rank + '</td>' +
-        '<td><span class="nm">' + esc(r.name) + '</span><br><span class="sub2">' +
-        esc(r.category || 'Uncategorised') + ' &middot; ' + esc(r.chains.slice(0, 2).join(', ')) +
-        (r.watchlist ? ' &middot; watchlist' : '') + '</span></td>' +
-        '<td>' + esc(r.lane) + '</td>' +
-        '<td>' + fmtTvl(r.tvl_usd) + '</td>' +
-        '<td>' + pct(r.change_7d) + '</td>' +
-        '<td>' + r.age_years.toFixed(1) + 'y</td>' +
-        '<td class="val">' + fmt$(r.implied_value_usd) + '</td>' +
-        '<td>' + fmt$(r.implied_lo_usd) + '&ndash;' + fmt$(r.implied_hi_usd) + '</td>' +
-        '<td class="odds">' + r.odds_12m.toFixed(1) + '%</td></tr>';
-    }).join('');
-    $('count').textContent = list.length + ' of ' + rows.length + ' rows';
-    tb.querySelectorAll('tr').forEach(function (tr) {
-      tr.addEventListener('click', function () { showDetail(tr.getAttribute('data-slug')); });
+    out.sort(function (a, b) {
+      var x = a[sortKey], y = b[sortKey];
+      if (typeof x === "string") return sortDir * (x < y ? -1 : x > y ? 1 : 0);
+      return sortDir * (x - y);
     });
+    return out;
   }
-
+  function render() {
+    var list = filtered();
+    countEl.textContent = list.length + " of " + rows.length + " rows";
+    var html = "";
+    list.forEach(function (r) {
+      html += '<tr data-slug="' + r.slug + '"><td class="num">' + r.rank + '</td>'
+        + "<td><b>" + r.name + "</b> " + (r.watchlist ? '<span class="badge wl">watchlist</span>' : "")
+        + ' <span class="badge">' + (r.category || "no category") + "</span></td>"
+        + '<td class="num">' + money(r.tvl_usd) + "</td>"
+        + '<td class="num"><b>' + money(r.implied_value_usd) + "</b></td>"
+        + '<td class="num">' + money(r.value_low_usd) + " – " + money(r.value_high_usd) + "</td>"
+        + '<td class="num">' + (r.odds_12m * 100).toFixed(1) + "%</td>"
+        + '<td class="num">' + r.age_years.toFixed(1) + "y</td>"
+        + "<td>" + r.lane + "</td></tr>";
+    });
+    tbody.innerHTML = html || '<tr><td colspan="8">No rows match the filter.</td></tr>';
+  }
   function showDetail(slug) {
-    var r = rows.filter(function (x) { return x.slug === slug; })[0];
+    var r = null;
+    rows.forEach(function (x) { if (x.slug === slug) r = x; });
     if (!r) return;
-    document.querySelectorAll('.board tbody tr').forEach(function (tr) {
-      tr.classList.toggle('sel', tr.getAttribute('data-slug') === slug);
+    var box = document.getElementById("detail");
+    document.getElementById("d-name").textContent = "#" + r.rank + " " + r.name + " (" + r.lane + " lane)";
+    document.getElementById("d-meta").textContent =
+      "TVL " + money(r.tvl_usd) + " · " + (r.category || "no category") + " · " +
+      (r.chains || []).join(", ") + " · age " + r.age_years.toFixed(1) + " years · 12-month odds " +
+      (r.odds_12m * 100).toFixed(1) + "%" + (r.watchlist ? " · on the watchlist" : "");
+    document.getElementById("d-range").innerHTML =
+      "Implied value <b>" + money(r.implied_value_usd) + "</b> · peer range " +
+      money(r.value_low_usd) + " – " + money(r.value_high_usd);
+    var ol = document.getElementById("d-steps");
+    ol.innerHTML = "";
+    r.farm_steps.forEach(function (s) {
+      var li = document.createElement("li");
+      li.textContent = s;
+      ol.appendChild(li);
     });
-    var d = $('detail');
-    var peerRows = r.peers.map(function (p) {
-      return '<tr><td>' + esc(p.name) + '</td><td>' + p.multiple.toFixed(2) + '&times;</td></tr>';
-    }).join('');
-    var steps = r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
-    d.innerHTML =
-      '<h2>' + esc(r.name) + ' <span style="color:var(--muted);font-size:16px">#' + r.rank + ' &middot; ' + esc(r.plan_type) + ' plan</span></h2>' +
-      '<p class="meta">' + esc(r.category || 'Uncategorised') + ' &middot; ' + esc(r.chains.join(', ')) +
-      ' &middot; Lane ' + esc(r.lane) + (r.watchlist ? ' &middot; on the watchlist' : '') +
-      ' &middot; records no token in the snapshot</p>' +
-      '<div class="grid">' +
-      '<div class="cell"><span>Implied value</span><b>' + fmt$(r.implied_value_usd) + '</b></div>' +
-      '<div class="cell"><span>80% range</span><b>' + fmt$(r.implied_lo_usd) + ' &ndash; ' + fmt$(r.implied_hi_usd) + '</b></div>' +
-      '<div class="cell"><span>TVL</span><b>' + fmtTvl(r.tvl_usd) + '</b></div>' +
-      '<div class="cell"><span>7-day growth</span><b>' + (r.change_7d === null ? 'n/a' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + '</b></div>' +
-      '<div class="cell"><span>Age, no token</span><b>' + r.age_years.toFixed(1) + ' years</b></div>' +
-      '<div class="cell"><span>12-month odds</span><b>' + r.odds_12m.toFixed(1) + '%</b></div>' +
-      '</div>' +
-      '<h3>Why this value</h3><p>Regression base from TVL, corrected by the median residual of the 8 nearest launched peers below (blend weight ' + D.model.blendWeight + '). The range is the peers&rsquo; interquartile multiple &times; TVL.</p>' +
-      '<table class="peer"><thead><tr><th>Nearest launched peer</th><th>Its market-cap / TVL</th></tr></thead><tbody>' + peerRows + '</tbody></table>' +
-      '<h3>Farm plan — ' + esc(r.plan_type) + '</h3><ol class="steps">' + steps + '</ol>';
-    d.hidden = false;
-    d.scrollIntoView({ block: 'nearest' });
+    document.getElementById("d-peers").textContent =
+      "Nearest launched peers used for the peer median: " + (r.peer_slugs || []).join(", ") + ".";
+    box.hidden = false;
+    box.scrollIntoView();
   }
-
-  function renderTrading() {
-    $('withMcap').innerHTML = D.tradingWithMcap.map(function (p) {
-      return '<li><b>' + esc(p.name) + '</b> — ' + fmt$(p.mcap_usd) + ' market cap, ' + fmtTvl(p.tvl_usd) + ' TVL</li>';
-    }).join('');
-    $('noMcap').innerHTML = D.tradingNoMcap.map(function (p) {
-      return '<li><b>' + esc(p.name) + '</b>' + (p.symbol ? ' (' + esc(p.symbol) + ')' : '') + ' — token exists, ' + fmtTvl(p.tvl_usd) + ' TVL</li>';
-    }).join('');
-  }
-
-  $('q').addEventListener('input', function (e) { state.q = e.target.value.trim().toLowerCase(); renderBoard(); });
-  $('lane').addEventListener('change', function (e) { state.lane = e.target.value; renderBoard(); });
-  $('cat').addEventListener('change', function (e) { state.cat = e.target.value; renderBoard(); });
-  $('sort').addEventListener('change', function (e) { state.sort = e.target.value; renderBoard(); });
-
-  renderBoard();
-  renderTrading();
-  if (hs.detail) showDetail(hs.detail);
+  tbody.addEventListener("click", function (ev) {
+    var tr = ev.target.closest("tr[data-slug]");
+    if (tr) showDetail(tr.getAttribute("data-slug"));
+  });
+  document.querySelectorAll("#board th[data-k]").forEach(function (th) {
+    th.addEventListener("click", function () {
+      var k = th.getAttribute("data-k");
+      if (sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = 1; }
+      render();
+    });
+  });
+  ["q", "lane", "cat", "wl"].forEach(function (id) {
+    document.getElementById(id).addEventListener("input", render);
+    document.getElementById(id).addEventListener("change", render);
+  });
+  document.getElementById("d-close").addEventListener("click", function () {
+    document.getElementById("detail").hidden = true;
+  });
+  render();
 })();
