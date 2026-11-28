@@ -1,32 +1,39 @@
-# Launch Radar v2: every term held-out tested twice, costed farm verdicts
+# Launch Radar v3 — peer-priced token launch radar
 
-[![Competition](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
-[![Rank](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01)
-[![Reward](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01)
+[![token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/Hunter-donot/token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01)
 
-Entry for [Build the best token launch radar](https://make.fun/bounty/token-radar-01) on make.fun — $1,325, top 10 only.
+Entry for the [make.fun token-radar-01 bounty](https://make.fun/bounty/token-radar-01).
 
-## What it does
+## What it is
 
-`main.ts` (Node 22, standard library only) reads the sealed DefiLlama snapshot, fits a value model from the 128 protocols that record a token, and ranks 220 pre-token protocols by implied value: the 40 watchlist protocols plus the 180 highest-valued pre-token protocols below the $50M floor, in four named lanes (Giants, Contenders, Rising, Long shots).
+A radar over the 758 protocols in the snapshot (DefiLlama, 14 Nov 2026) that ranks the **342 protocols that record no token at all** — no CoinGecko id and no ticker — by a peer-priced implied value. Of those, 115 are not ranked as launch candidates (centralized exchanges, bridges of tokens that already trade, wrapped/staked products, versioned copies — the snapshot's own watchlist rule). The board holds 220 rows from the remaining 227 launch candidates: the 40-protocol watchlist plus the top 180 by implied value, in four TVL lanes of 55 (Giants / Large / Mid / Small). The 416 protocols that already trade are listed separately and never ranked as launches.
 
-## The model
+## Value model
 
-- Target: log(market cap). Core features: log TVL, 7-day growth clipped to [-40, +30]%.
-- Robust fitting: log-multiples winsorized at +/-2.5 standard deviations before fitting.
-- Every candidate term — category effects with partial pooling (median log-multiple shrunk by n/(n+6)), age, log chain count, growth x logTVL interaction, growth squared — was kept only if it improved BOTH held-out tests: walk-forward (older half trains, newer half tests) AND leave-one-out. On this snapshot none of them passed both tests, so the shipped model is log TVL + growth; the dashboard methodology shows every term's two numbers and says so. Category medians spread 3.2 log points in-sample, but each category has only 3-15 fitted protocols against a residual sd of ~2.1, so the shrunk medians are too noisy to generalize — the tests caught that instead of the entry claiming a calibration the data does not support.
-- Every row carries an 80% prediction interval (range honesty) and 12-month launch odds that fall with age, calibrated so the board mean equals the observed share of protocols that record a token. The held-out Brier score and the regime shift behind it are reported in the methodology.
-- Every farm plan states dollar costs and times per step and ends with a verdict: total cost, total time, net $/hour assuming a $250 airdrop.
+- OLS of log(market cap / TVL) on log(TVL) only, fitted from the 128 launched protocols with a market cap.
+- Each pre-token protocol is corrected by the median residual of its 8 nearest launched peers (matched on category, then TVL, then age, then winsorized 7-day growth), blend weight 0.3, picked by leave-one-out MAE.
+- The 80% range is the interquartile range of the 8 peers' multiples × TVL.
+- 12-month launch odds come from a hazard that falls with age (mean ≈ 18% across the board), calibrated to the snapshot's age cohorts — not the 55% lifetime token share.
+- Every protocol gets a farm plan for its own type (Lending, Dexs, Yield, Restaking, CDP, Risk Curators, or general), with costs, times and a dollars-per-hour verdict against a $250 airdrop.
 
-## Outputs
+## Held-out validation (log market-cap/TVL)
 
-- `board.json` — 220 ranked rows with implied values, intervals, odds, lanes and farm plans.
-- `dashboard/` — sortable, filterable board, detail view per protocol, methodology with the fitted formula and both held-out tests per term, and an integrity strip accounting for all 758 protocols.
-- `screenshots/` — three real renders of the dashboard: board, detail view, filtered view.
-- `dossier.json` — built with `buildDossier` from `vendor/makefun-board.ts`.
+| Test | Model | Median-multiple baseline |
+| --- | --- | --- |
+| Leave-one-out MAE | 1.595 | 1.807 |
+| Leave-one-out RMSE | 2.101 | 2.309 |
+| Walk-forward MAE | 1.603 | 1.866 |
+| 10-fold MAE | 1.574 | 1.785 |
+| Spearman (leave-one-out) | 0.384 | 0.000 |
+
+The model beats the baseline on every held-out test. Category was tried as a regression term and dropped: it scores worse than the baseline held out.
 
 ## Run it
 
 ```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
+node main.ts --input /path/to/snapshot.json --output out
 ```
+
+Node 22+, standard library only. Reads the snapshot, writes `board.json`, `data.js`, copies `dashboard/` and `screenshots/`, and writes `dossier.json` with the vendored `vendor/makefun-board.ts`.
