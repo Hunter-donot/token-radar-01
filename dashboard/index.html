@@ -1,103 +1,100 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Launch Radar — token launch radar</title>
+<title>Launch Radar — pre-token protocols, valued from their own record</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
-  <div class="titleblock">
-    <h1>LAUNCH RADAR</h1>
-    <p class="sub">Every protocol in the sealed snapshot, ranked by what its launch would be worth — fitted from TVL, weighted by launch odds, priced by the hour it takes to farm.</p>
-    <p class="meta" id="meta">Snapshot 14 November 2026 · 758 protocols · 40 on the watchlist</p>
+  <div>
+    <h1>Launch Radar</h1>
+    <p class="sub">Pre-token protocols, valued from their own record — DefiLlama snapshot <span id="asof"></span> · one model prices this board and this page, refitted here in your browser</p>
   </div>
-  <div class="kpi" id="kpi" aria-label="Model summary"></div>
+  <div class="model-line" id="modelLine"></div>
 </header>
 
-<section class="strip" id="integrity" aria-label="Integrity checks"></section>
+<section class="kpis" id="kpis"></section>
+<section class="integrity" id="integrity"></section>
 
-<section class="controls" aria-label="Filters">
-  <label>Search <input id="q" type="search" placeholder="protocol name or slug" autocomplete="off"></label>
-  <label>Lane
-    <select id="lane">
-      <option value="watchlist" selected>Watchlist — the 40 launch candidates</option>
-      <option value="pretoken">Still to come — no token recorded</option>
-      <option value="trading">Already trading — token recorded</option>
-      <option value="zero">Token trades near zero</option>
-      <option value="all">All 758 protocols</option>
-    </select>
-  </label>
-  <label>Category
-    <select id="category"><option value="">All categories</option></select>
-  </label>
-  <label>Sort by
-    <select id="sort">
-      <option value="rank">Board rank</option>
-      <option value="value">Expected value</option>
-      <option value="fitted">Fitted value</option>
-      <option value="odds">Launch odds</option>
-      <option value="growth">7-day growth</option>
-      <option value="tvl">TVL</option>
-      <option value="hour">Net $ per hour</option>
-    </select>
-  </label>
-  <span class="count" id="count"></span>
+<section class="panel">
+  <h2>Protocol accounting <span class="muted" id="ledgerNote"></span></h2>
+  <div class="ledger-bar" id="ledgerBar"></div>
+  <div class="legend" id="ledgerLegend"></div>
 </section>
 
-<section class="detail" id="detail" hidden></section>
-
-<main>
-  <table id="board">
-    <thead>
-      <tr>
-        <th class="num">#</th><th>Protocol</th><th>Category</th><th class="num">Chains</th>
-        <th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th>
-        <th class="num">Fitted</th><th class="num">Odds</th><th class="num">Expected</th>
-        <th class="num">P25–P75</th><th class="num">Net $/h</th><th>Verdict</th>
-      </tr>
-    </thead>
-    <tbody id="rows"></tbody>
-  </table>
-  <p class="note" id="shownote"></p>
-</main>
-
-<section class="method" id="method">
-  <h2>How this number was made</h2>
-  <div class="cols">
+<section class="panel">
+  <h2>Out-of-sample evidence <span class="muted">— a term is kept only if it lowers the held-out miss in both tests: leave-one-out, and walk-forward (tokens listed earlier price those listed later)</span></h2>
+  <div class="evidence">
     <div>
-      <h3>The value</h3>
-      <p>Fitted value = exp(6.965 + 0.522 · ln TVL), a log-log curve fitted on the 128 protocols that record a token with a market value above zero. R² 0.19, residual σ 2.08 in log points — the curve sizes a protocol, it does not predict it. Every value carries its P25–P75 band, 0.25× to 4.06× around the fit.</p>
-      <p>Expected value = fitted value × launch odds. Odds come from the peers' own record, a logistic fit on log days since listing: odds rise with age (30 days 1.4%, a year 9.8%, three years 21%, five years 29%). TVL does not predict tokenisation, so it is not in the odds. Protocols with no listing date take the dated base rate, 15%.</p>
-      <p>A protocol that records a token is shown at its recorded market value; the fitted value sits beside it so the model can be audited against the market. Sixteen record a market value of zero or below and are shown at their fitted value, in their own lane.</p>
+      <h3>Value if a token launches · typical miss, <span id="valueN"></span> traded tokens</h3>
+      <table class="ev" id="ladderValue"></table>
+      <p class="fit" id="valueFit"></p>
     </div>
     <div>
-      <h3>What was tested — and dropped</h3>
-      <table class="tests">
-        <thead><tr><th>Term</th><th class="num">Walk-forward</th><th class="num">10-fold</th><th>Kept?</th></tr></thead>
-        <tbody>
-          <tr><td>log TVL</td><td class="num">1.52×</td><td class="num">1.69×</td><td>Yes — in the value</td></tr>
-          <tr><td>7-day growth</td><td class="num">1.03×</td><td class="num">1.01×</td><td>No — tiny gain, negative sign; kept as a farm-timing signal</td></tr>
-          <tr><td>Age in the value</td><td class="num">0.58×</td><td class="num">0.98×</td><td>No — fails both tests; age lives in the odds instead</td></tr>
-          <tr><td>Chain count</td><td class="num">0.64×</td><td class="num">0.98×</td><td>No — fails both tests</td></tr>
-        </tbody>
-      </table>
-      <p class="small">Ratios are mean squared error against a unit multiple (mcap = TVL). Against predicting the mean, the size curve wins 10-fold (1.24×) but loses walk-forward (0.91×): newer listings break the old curve. The bands say so; the ranking does not hide it.</p>
+      <h3>Token odds · Brier score (share called right), <span id="oddsN"></span> peers</h3>
+      <table class="ev" id="ladderOdds"></table>
+      <p class="fit" id="oddsFit"></p>
     </div>
     <div>
-      <h3>The farm verdict</h3>
-      <p>Each plan is written for the protocol's category, with a dollar cost (gas per transaction on its chains plus a $5 fee allowance) and hours. The verdict assumes a launch sets aside 5% of the token for early users, split among an estimated 2,000 farmers plus one per $1M of TVL. Net $/h = (5% of expected value ÷ farmers − plan cost) ÷ hours. A negative number is shown as a negative number.</p>
-      <p class="small">“Records no token” means the snapshot's record carries none — not that the protocol has none. The snapshot is sealed at 14 November 2026 and never moves; nothing here is fetched live.</p>
+      <h3>Is the printed range honest?</h3>
+      <table class="ev" id="honesty"></table>
+      <h3 class="band-h">The record behind the odds</h3>
+      <table class="ev" id="bands"></table>
+      <p class="fit">Reading it: 7-day growth and age look helpful in-sample, but both fail to price the tokens listed later, so the value model leaves them out; both help tell which peers record a token, so they enter through the odds. The odds are the peers' record, not a forecast: no row here says a token will launch.</p>
     </div>
   </div>
 </section>
 
-<footer>
-  <p>Launch Radar · built from the sealed snapshot only · no protocol names hardcoded · implied values are this entry's own claim, never a promise of a launch.</p>
-</footer>
+<section class="panel">
+  <div class="controls">
+    <div class="tabs" id="tabs">
+      <button data-tab="all">All 198</button>
+      <button data-tab="farm">Farm</button>
+      <button data-tab="marginal">Marginal</button>
+      <button data-tab="skip">Skip</button>
+    </div>
+    <select id="tierSel" aria-label="Tier"></select>
+    <select id="catSel" aria-label="Category"></select>
+    <select id="chainSel" aria-label="Chain"></select>
+    <input id="search" type="search" placeholder="Search name, chain, category" aria-label="Search">
+    <button id="resetBtn">Reset</button>
+    <button id="csvBtn">CSV</button>
+    <button id="jsonBtn">JSON</button>
+  </div>
+  <div class="sim">
+    <label>Ticket <input type="range" id="ticketRange" min="1000" max="25000" step="1000" value="5000"><b id="ticketVal"></b></label>
+    <label>Drop share <input type="range" id="dropRange" min="1" max="14" step="0.5" value="7"><b id="dropVal"></b></label>
+    <label>Horizon <input type="range" id="horizonRange" min="4" max="26" step="2" value="12"><b id="horizonVal"></b></label>
+    <span class="muted">Sliders recompute every verdict and net $/hour live — this is the farm simulator.</span>
+  </div>
+  <p class="count" id="countLine"></p>
+  <div class="table-wrap">
+    <table class="board" id="board">
+      <thead><tr>
+        <th data-sort="rank">#</th><th data-sort="name">Protocol</th><th data-sort="tvl">TVL</th>
+        <th data-sort="g7">7D</th><th data-sort="age">No-token age</th><th data-sort="odds">Token odds</th>
+        <th data-sort="launch">If it launches</th><th data-sort="implied">Implied value · P25–P75</th>
+        <th data-sort="net">Verdict · net of fees</th><th data-sort="neth">Net / hour</th>
+      </tr></thead>
+      <tbody id="boardBody"></tbody>
+    </table>
+  </div>
+  <p class="muted small">Click any row for its detail view: why this rank, nearest peer comps, and the costed farm plan.</p>
+</section>
 
-<script src="../data.js"></script>
+<section class="panel" id="detailPanel" hidden>
+  <h2 id="detailTitle"></h2>
+  <div id="detailBody"></div>
+</section>
+
+<footer class="panel">
+  <h2>How to read this board</h2>
+  <p>Implied value = TVL × fitted multiple (the value if a token launches) × token odds (from how long peers ran before recording one). Each coefficient is fitted on this snapshot and tested held-out. A protocol "records no token" when DefiLlama carries no CoinGecko id or symbol for it — never that it has none. Protocols with no listing date are scored at the board's median age. Dropping the 5 wildest multiples was tested and rejected on walk-forward. The board ranks 198 pre-token protocols; the 416 that already record a token are the priced comps the model learned from, and the 144 left out are bridge, staking, exchange, versioned or wrapped products. Farm plans cost real steps on real chains; a plan that costs more than its expected slice is a skip.</p>
+  <p class="muted small">No network: this page loads no outside file. Source: DefiLlama protocols snapshot, fetched 2026-11-14. Entry program checksum <span id="checksum"></span>.</p>
+</footer>
+<script src="data.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
