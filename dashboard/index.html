@@ -1,100 +1,65 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Launch Radar — pre-token protocols, valued from their own record</title>
+<html lang="en"><head><meta charset="utf-8">
+<title>Launch Radar — Token Radar</title>
 <link rel="stylesheet" href="app.css">
-</head>
-<body>
-<header class="top">
-  <div>
-    <h1>Launch Radar</h1>
-    <p class="sub">Pre-token protocols, valued from their own record — DefiLlama snapshot <span id="asof"></span> · one model prices this board and this page, refitted here in your browser</p>
-  </div>
-  <div class="model-line" id="modelLine"></div>
+</head><body>
+<header>
+<div><h1>Launch Radar</h1><div class="sub" id="snapLine"></div></div>
+<div class="head-r"><div class="sub">implied value = fitted launch value &times; token odds</div>
+<div class="sub">one model prices board.json and this page, refitted here</div></div>
 </header>
-
-<section class="kpis" id="kpis"></section>
-<section class="integrity" id="integrity"></section>
-
-<section class="panel">
-  <h2>Protocol accounting <span class="muted" id="ledgerNote"></span></h2>
-  <div class="ledger-bar" id="ledgerBar"></div>
-  <div class="legend" id="ledgerLegend"></div>
+<section id="kpis"></section>
+<div class="bar" id="ledgerBar"></div>
+<div class="ok" id="integrity"></div>
+<section class="ev">
+<div class="evbox"><h2>Out-of-sample evidence — value if a token launches</h2>
+<p class="rule">A term is kept only if it lowers the held-out miss in <b>both</b> tests: leave-one-out and walk-forward (earlier listings price later ones, min 20 priors). Median typical miss: how many times too big or too small the prediction usually is.</p>
+<table id="valueLadder"><thead><tr><th>Term, added in order</th><th>Leave-one-out</th><th>Walk-forward</th><th></th></tr></thead><tbody></tbody></table>
+<p class="note" id="valueFit"></p></div>
+<div class="evbox"><h2>Out-of-sample evidence — token odds</h2>
+<p class="rule">Target: the protocol records a token symbol (DefiLlama symbol field). A symbol can be its family's — Aave V1, V3 and V4 all carry AAVE — so the odds are the share of peers like this one that record one. Brier score: lower is better.</p>
+<table id="oddsLadder"><thead><tr><th>Term, added in order</th><th>Leave-one-out</th><th>Walk-forward</th><th>Called right (WF)</th><th></th></tr></thead><tbody></tbody></table>
+<p class="note" id="oddsFit"></p></div>
+<div class="evbox"><h2>Is the printed range honest?</h2>
+<table id="rangeTable"><thead><tr><th></th><th>Within &times;3 of real</th><th>Inside P25–P75 (stated 50%)</th><th>Inside P10–P90 (stated 80%)</th></tr></thead><tbody></tbody></table>
+<p class="note">Ranges are P25–P75 from the value fit's residual spread. The record behind the odds:</p>
+<table id="bandsTable"><thead><tr><th>Years listed</th><th>Peers</th><th>Record a token</th></tr></thead><tbody></tbody></table></div>
 </section>
-
-<section class="panel">
-  <h2>Out-of-sample evidence <span class="muted">— a term is kept only if it lowers the held-out miss in both tests: leave-one-out, and walk-forward (tokens listed earlier price those listed later)</span></h2>
-  <div class="evidence">
-    <div>
-      <h3>Value if a token launches · typical miss, <span id="valueN"></span> traded tokens</h3>
-      <table class="ev" id="ladderValue"></table>
-      <p class="fit" id="valueFit"></p>
-    </div>
-    <div>
-      <h3>Token odds · Brier score (share called right), <span id="oddsN"></span> peers</h3>
-      <table class="ev" id="ladderOdds"></table>
-      <p class="fit" id="oddsFit"></p>
-    </div>
-    <div>
-      <h3>Is the printed range honest?</h3>
-      <table class="ev" id="honesty"></table>
-      <h3 class="band-h">The record behind the odds</h3>
-      <table class="ev" id="bands"></table>
-      <p class="fit">Reading it: 7-day growth and age look helpful in-sample, but both fail to price the tokens listed later, so the value model leaves them out; both help tell which peers record a token, so they enter through the odds. The odds are the peers' record, not a forecast: no row here says a token will launch.</p>
-    </div>
-  </div>
+<section class="controls">
+<div class="ctier" id="tierBtns">
+<button data-tier="All" class="on">All 198</button><button data-tier="FARM">Farm</button>
+<button data-tier="MARGINAL">Marginal</button><button data-tier="SKIP">Skip</button>
+<button data-tier="Watchlist">Watchlist</button><button data-tier="Early">Early</button><button data-tier="Off-list">Off-list</button>
+</div>
+<div class="crow">
+<input id="q" type="search" placeholder="Search name, chain, category" autocomplete="off">
+<select id="catSel"><option value="">All categories</option></select>
+<select id="chainSel"><option value="">All chains</option></select>
+<button id="csvBtn">CSV</button><button id="jsonBtn">JSON</button><button id="resetBtn">Reset</button>
+</div>
+<div class="csliders">
+<label>Ticket <b id="ticketV">$5,000</b><input id="ticket" type="range" min="1000" max="25000" step="500" value="5000"></label>
+<label>Drop share <b id="dropV">7.0%</b><input id="drop" type="range" min="1" max="20" step="0.5" value="7"></label>
+<label>Horizon <b id="horV">12 wk</b><input id="hor" type="range" min="4" max="52" step="1" value="12"></label>
+<span class="sub" id="simNote">Sliders recompute every verdict and net $/hour live. FARM if net/hour &ge; $25, MARGINAL if net &ge; $0, else SKIP.</span>
+</div>
+<div class="sub" id="countLine"></div>
 </section>
-
-<section class="panel">
-  <div class="controls">
-    <div class="tabs" id="tabs">
-      <button data-tab="all">All 198</button>
-      <button data-tab="farm">Farm</button>
-      <button data-tab="marginal">Marginal</button>
-      <button data-tab="skip">Skip</button>
-    </div>
-    <select id="tierSel" aria-label="Tier"></select>
-    <select id="catSel" aria-label="Category"></select>
-    <select id="chainSel" aria-label="Chain"></select>
-    <input id="search" type="search" placeholder="Search name, chain, category" aria-label="Search">
-    <button id="resetBtn">Reset</button>
-    <button id="csvBtn">CSV</button>
-    <button id="jsonBtn">JSON</button>
-  </div>
-  <div class="sim">
-    <label>Ticket <input type="range" id="ticketRange" min="1000" max="25000" step="1000" value="5000"><b id="ticketVal"></b></label>
-    <label>Drop share <input type="range" id="dropRange" min="1" max="14" step="0.5" value="7"><b id="dropVal"></b></label>
-    <label>Horizon <input type="range" id="horizonRange" min="4" max="26" step="2" value="12"><b id="horizonVal"></b></label>
-    <span class="muted">Sliders recompute every verdict and net $/hour live — this is the farm simulator.</span>
-  </div>
-  <p class="count" id="countLine"></p>
-  <div class="table-wrap">
-    <table class="board" id="board">
-      <thead><tr>
-        <th data-sort="rank">#</th><th data-sort="name">Protocol</th><th data-sort="tvl">TVL</th>
-        <th data-sort="g7">7D</th><th data-sort="age">No-token age</th><th data-sort="odds">Token odds</th>
-        <th data-sort="launch">If it launches</th><th data-sort="implied">Implied value · P25–P75</th>
-        <th data-sort="net">Verdict · net of fees</th><th data-sort="neth">Net / hour</th>
-      </tr></thead>
-      <tbody id="boardBody"></tbody>
-    </table>
-  </div>
-  <p class="muted small">Click any row for its detail view: why this rank, nearest peer comps, and the costed farm plan.</p>
-</section>
-
-<section class="panel" id="detailPanel" hidden>
-  <h2 id="detailTitle"></h2>
-  <div id="detailBody"></div>
-</section>
-
-<footer class="panel">
-  <h2>How to read this board</h2>
-  <p>Implied value = TVL × fitted multiple (the value if a token launches) × token odds (from how long peers ran before recording one). Each coefficient is fitted on this snapshot and tested held-out. A protocol "records no token" when DefiLlama carries no CoinGecko id or symbol for it — never that it has none. Protocols with no listing date are scored at the board's median age. Dropping the 5 wildest multiples was tested and rejected on walk-forward. The board ranks 198 pre-token protocols; the 416 that already record a token are the priced comps the model learned from, and the 144 left out are bridge, staking, exchange, versioned or wrapped products. Farm plans cost real steps on real chains; a plan that costs more than its expected slice is a skip.</p>
-  <p class="muted small">No network: this page loads no outside file. Source: DefiLlama protocols snapshot, fetched 2026-11-14. Entry program checksum <span id="checksum"></span>.</p>
+<main>
+<table id="board"><thead><tr>
+<th data-s="rank">#</th><th data-s="name">Protocol</th><th data-s="tvl_usd">TVL</th><th data-s="change_7d">7D</th>
+<th data-s="age_days">No-token age</th><th data-s="token_odds">Token odds</th><th data-s="launch_value_usd">If it launches</th>
+<th data-s="implied_value_usd">Implied value · P25–P75</th><th data-s="verdict">Verdict · net of fees</th><th data-s="net_per_hour">Net / hour</th>
+</tr></thead><tbody></tbody></table>
+</main>
+<section id="detail" class="hidden"></section>
+<footer>
+<p><b>How to read this page.</b> The board ranks 198 protocols that record no token by implied value = fitted launch value &times; token odds. Launch value comes only from TVL: log market cap = <span id="formula"></span>, fitted from 70 traded tokens. Token odds come from 381 dated peers. Nothing here is a prediction that a token will launch, or when — the odds are the peers' record, and a protocol on this board may still have a token its record does not carry.</p>
+<p><b>Farm maths.</b> Expected slice = implied value &times; drop share &times; ticket / TVL — the conservative case where a drop is split pro-rata by TVL share; points-based drops can pay more, and the plan's steps are what earn points. Fees = 4 fixed transactions + one qualifying transaction a week, at the stated per-chain gas (Ethereum $6, Base $0.40, Arbitrum $0.50, Optimism $0.50, Polygon $0.10, BSC $0.30, Solana $0.05, Avalanche $0.30, others $1.00). Hours = 0.5 setup + 0.17 per week. Age unknown: peer mean 1.84 years. Growth unknown: 0. 7-day growth is winsorised to −60%…+120%.</p>
+<p><b>What was tested and dropped.</b> For value: category effect, 7-day growth, age and chain count were all tested — growth beats the size-only model on leave-one-out by 0.01&times; but loses walk-forward, chain count cuts leave-one-out to &times;2.57 but loses walk-forward, so neither is kept; the full ladder above shows the numbers. For odds: chain count is the only term dropped. The shuffled-growth control must not help, and does not.</p>
+<p><b>Training sets.</b> Value: 106 dated traded tokens minus 25 excluded products minus 11 with a zero market cap = 70. The excluded products are the ones whose market cap is not their own — exchange tokens, receipt tokens, bridged assets, versioned pools, wrapped products (the watchlist's own exclusion rule). A $100k market-cap cutoff was tested and not adopted: it moves one row for 0.2&times;. Odds: 645 dated protocols minus the same excluded products (262) minus 2 with no reported 7-day change = 381 peers.</p>
+<p id="footSrc"></p>
 </footer>
-<script src="data.js"></script>
+<script src="../data.js"></script>
 <script src="app.js"></script>
-</body>
-</html>
+</body></html>

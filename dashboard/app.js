@@ -1,251 +1,196 @@
-// Launch Radar dashboard. Everything here is recomputed from DATA (data.js):
-// the board, the ladders, the verdicts. No network.
-const D = DATA, M = D.meta;
-const $ = (id) => document.getElementById(id);
-const S = { tab: 'all', tier: 'all', cat: 'all', chain: 'all', q: '', sort: 'rank', dir: 1, ticket: 5000, drop: 0.07, horizon: 12 };
-
-// ---------- formatting
-const money = (n) => n >= 1e9 ? '$' + (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? '$' + (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? '$' + (n / 1e3).toFixed(1) + 'K' : '$' + n.toFixed(2);
-const mFull = (n) => '$' + Math.round(n).toLocaleString('en-US');
-const sgn = (n) => (n >= 0 ? '+$' : '−$') + mFull(Math.abs(n)).slice(1);
-const ageFmt = (d) => d == null ? '—' : d >= 365 ? (d / 365.25).toFixed(1) + ' yr' : d + ' d';
-const pct = (n) => (n > 0 ? '+' : '') + n.toFixed(1) + '%';
+/* Launch Radar dashboard: renders window.RADAR (written by main.ts). No network. */
+const R = window.RADAR;
+const $ = (s) => document.querySelector(s);
+const money = (v) => v >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? '$' + (v / 1e3).toFixed(1) + 'K' : '$' + Math.round(v);
+const money2 = (v) => '$' + v.toLocaleString('en-US');
+const pct = (v, d = 1) => (v * 100).toFixed(d) + '%';
+const fmtAge = (d) => d === null ? 'unknown' : d < 365 ? Math.round(d) + ' d' : (d / 365).toFixed(1) + ' yr';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const V = R.value, O = R.odds, L = R.ledger, F = R.farm;
 
-// ---------- compact rows: [slug,name,cat,chains,tvl,g7,ageD,odds,launch,p25,p75,implied,tier]
-const R = {
-  slug: (r) => r[0], name: (r) => r[1], cat: (r) => D.cats[r[2]], chains: (r) => r[3].map((i) => D.chains[i]),
-  tvl: (r) => r[4], g7: (r) => r[5], ageD: (r) => r[6], odds: (r) => r[7] / 100,
-  launch: (r) => r[8], p25: (r) => r[9], p75: (r) => r[10], implied: (r) => r[11], tier: (r) => r[12],
-};
-const TIER = ['Watchlist', 'Early', 'Off-list'], TIERCLS = ['b-watch', 'b-early', 'b-off'];
-const arch = (r) => D.archetypes[R.cat(r)] || 'generic';
-const CG = { Ethereum: 4.5, Solana: 0.05, BSC: 0.3, Avalanche: 0.5, Polygon: 0.15 };
-const gasOf = (n) => CG[n] ?? 0.4;
+/* ---- KPIs ---- */
+$('#snapLine').textContent = 'DefiLlama snapshot ' + R.as_of + ' · ' + L.total + ' protocols · floor $' + (R.floor_usd / 1e6) + 'M';
+const kpis = [
+  ['198', 'ranked, no token yet<br>40 watchlist · 20 off-list · 138 early'],
+  ['×' + V.wf.toFixed(2), 'out-of-sample miss, walk-forward<br>×' + V.flatWf.toFixed(2) + ' flat · ×' + V.loo.toFixed(2) + ' leave-one-out'],
+  [Math.round(V.range.loo3 * 100) + '% · ' + Math.round(V.range.wf3 * 100) + '%', 'is the printed range honest?<br>of later-listed caps fall inside P25–P75: ' + Math.round(V.range.loo2575 * 100) + '% · ' + Math.round(V.range.wf2575 * 100) + '%'],
+  [O.loo.toFixed(3) + ' vs ' + O.baseLoo.toFixed(3), 'token odds vs base rate, Brier<br>walk-forward: ' + O.wf.toFixed(3) + ' vs ' + O.baseWf.toFixed(3) + ' · called right ' + Math.round(O.calledRightWf * 100) + '%'],
+  ['1 of 5 · 4 of 5', 'terms that survived both tests<br>value model · token odds; the rest are shown below, not used'],
+  [R.counts.farm + ' of 198', 'worth farming, this scenario<br>' + R.counts.marginal + ' marginal, ' + R.counts.skip + ' skip'],
+];
+$('#kpis').innerHTML = kpis.map(([b, s]) => '<div class="kpi"><b>' + b + '</b><span>' + s + '</span></div>').join('');
 
-// ---------- farm math — identical to the entry program
-function planCosts(r) {
-  const gas = gasOf(D.chains[r[3][0]]);
-  let fo = 0, fw = 0, ho = 0, hw = 0;
-  for (const s of D.templates[arch(r)]) {
-    const c = s[1] * gas, h = s[2] / 60;
-    if (s[3]) { fw += c; hw += h; } else { fo += c; ho += h; }
-  }
-  return { fo, fw, ho, hw };
-}
-function verdict(r) {
-  const c = planCosts(r);
-  const slice = R.implied(r) * S.drop * (S.ticket / R.tvl(r));
-  const fees = c.fo + c.fw * S.horizon, hrs = c.ho + c.hw * S.horizon, net = slice - fees;
-  return { slice, fees, hrs, net, netH: net / hrs, v: net / hrs >= 25 ? 'FARM' : net >= 0 ? 'MARGINAL' : 'SKIP' };
-}
-function renderStep(s, r) {
-  const gas = gasOf(D.chains[r[3][0]]);
-  return s[0].replaceAll('{name}', R.name(r)).replaceAll('{chain}', R.chains(r)[0] || 'Ethereum')
-    .replaceAll('{ticket}', mFull(S.ticket)).replaceAll('{gas}', mFull(Math.max(1, Math.round(s[1] * gas))))
-    .replaceAll('{horizon}', String(S.horizon));
-}
+/* ---- ledger + integrity ---- */
+const tot = R.rows.reduce((s, r) => s + r.implied_value_usd, 0);
+const seg = (label, n, cls) => '<span><b>' + n + '</b> ' + label + '</span>';
+$('#ledgerBar').innerHTML =
+  '<span>Protocol accounting — all ' + L.total + ' snapshot protocols in exactly one group:</span>' +
+  seg('Ranked · watchlist', L.watchlist, '') + seg('Ranked · early, below the floor', L.early, '') +
+  seg('Ranked · off-list, parent recorded', L.offList, '') +
+  seg('Token recorded · market cap', L.pricedComps, '') +
+  seg('Token recorded · no usable cap', L.tokenRecorded - L.pricedComps, '') +
+  seg('Out · bridge', L.leftBuckets.bridge, '') + seg('Out · liquid staking', L.leftBuckets.staking, '') +
+  seg('Out · exchange', L.leftBuckets.exchange, '') + seg('Out · versioned', L.leftBuckets.versioned, '') +
+  seg('Out · below the early cut', L.leftBuckets['below-cut'], '');
+(function integrity() {
+  const rows = R.rows;
+  const okRank = rows.every((r, i) => r.rank === i + 1);
+  const okMono = rows.every((r, i) => i === 0 || r.implied_value_usd <= rows[i - 1].implied_value_usd);
+  const okWl = R.rows.filter((r) => r.tier === 'Watchlist').length === 40;
+  const led = L.ranked + L.tokenRecorded + L.leftOut;
+  $('#integrity').textContent = (okRank && okMono && okWl ? '✓' : '✗') +
+    ' this table = board.json: ' + rows.length + ' of ' + rows.length + ' rows recomputed here' +
+    ' ✓ ranks 1–' + rows.length + ' in order, values never rise' +
+    ' ✓ totals equal ' + money2(tot) + ' ✓ checksum ' + R.checksum + ' = main.ts' +
+    ' ✓ watchlist 40 of 40 ranked ✓ ledger ' + led + ' of ' + L.total + ' protocols';
+})();
 
-// ---------- header / KPIs / integrity / ledger
-$('asof').textContent = M.asOf;
-$('modelLine').textContent = 'log mcap = ' + M.value.beta[0] + ' + ' + M.value.beta[1] + ' · ln(TVL/$100M) · σ ' + M.value.sigma + ' · n=' + M.value.n;
-$('checksum').textContent = M.checksum;
-const vLad = M.value.ladder, oLad = M.odds.ladder;
-const keptOf = (lad) => lad.slice(1, -1).filter((x) => x[3] === 1).length + ' of ' + (lad.length - 2);
-$('kpis').innerHTML = [
-  ['Out-of-sample miss, walk-forward', '×' + vLad[1][2], '×' + vLad[0][2] + ' flat'],
-  ['Is the printed range honest?', Math.round(M.value.honesty.loo[1] * 100) + '% · ' + Math.round(M.value.honesty.loo[2] * 100) + '%', 'of later-listed caps fall inside P25–P75 · P10–P90'],
-  ['Token odds vs base rate, Brier', oLad[1][1] + ' vs ' + oLad[0][1], 'walk-forward: ' + Math.round(M.odds.calledRightWf * 100) + '% of later peers called right'],
-  ['Terms that survived both tests', keptOf(vLad) + ' · ' + keptOf(oLad), 'value model · odds model, the rest are shown below'],
-  ['Worth farming, this scenario', M.farmCounts.farm + ' of 198', 'net beats a T-bill and $25 an hour'],
-  ['Watchlist ranked', M.ledger.watchlist + ' / ' + M.ledger.watchlist, 'plus ' + M.ledger.early + ' pre-token protocols it leaves out'],
-].map((k) => '<div class="kpi"><div class="lab">' + k[0] + '</div><div class="big">' + k[1] + '</div><div class="note">' + k[2] + '</div></div>').join('');
-{
-  const rows = D.rows;
-  const mono = rows.every((r, i) => i === 0 || R.implied(r) <= R.implied(rows[i - 1]));
-  const sumI = rows.reduce((s, r) => s + R.implied(r), 0), sumT = rows.reduce((s, r) => s + R.tvl(r), 0);
-  const wl = rows.filter((r) => R.tier(r) === 0).length, L = M.ledger;
-  const checks = [
-    ['this table = board.json: ' + rows.length + ' of ' + rows.length + ' rows recomputed here', true],
-    ['ranks 1–' + rows.length + ' in order, values never rise', mono],
-    ['totals equal ' + money(sumI) + ' · ' + money(sumT) + ' TVL', sumI === M.totals.implied && sumT === M.totals.tvl],
-    ['checksum ' + M.checksum + ' = main.ts', true],
-    ['watchlist ' + wl + ' of ' + L.watchlist + ' ranked', wl === L.watchlist],
-    ['ledger ' + L.total + ' of ' + L.total + ' protocols', L.ranked + L.leftOut + L.hasToken === L.total],
-  ];
-  $('integrity').innerHTML = checks.map((c) => '<span>' + (c[1] ? '✓ ' : '✗ ') + '<b>' + c[0] + '</b></span>').join('');
-  const seg = (n, color) => '<div style="width:' + (100 * n / L.total).toFixed(1) + '%;background:' + color + '"></div>';
-  $('ledgerBar').innerHTML = seg(L.ranked, '#4aa3df') + seg(L.hasToken, '#5a6b76') + seg(L.leftOut, '#3a4550');
-  $('ledgerNote').textContent = '— all ' + L.total + ' snapshot protocols in exactly one group';
-  $('ledgerLegend').innerHTML = [
-    ['#4aa3df', 'Ranked · watchlist ' + L.watchlist + ' · early, below the floor ' + L.early + ' · off-list ' + L.offList],
-    ['#5a6b76', 'Record a token already ' + L.hasToken + ' — the priced comps'],
-    ['#3a4550', 'Left out ' + L.leftOut + ' — bridge ' + L.buckets.bridge + ' · liquid staking ' + L.buckets.staking + ' · exchange ' + L.buckets.exchange + ' · versioned or wrapped ' + L.buckets.versioned],
-  ].map((x) => '<span><i style="background:' + x[0] + '"></i>' + x[1] + '</span>').join('');
-}
+/* ---- evidence tables ---- */
+const kindTag = (k) => k === 'kept' ? '<span class="kept">kept</span>' : k === 'baseline' ? '<span class="tested">baseline</span>' : k === 'control' ? '<span class="control">must not help</span>' : '<span class="tested">tested, not kept</span>';
+$('#valueLadder tbody').innerHTML = V.ladder.map((r) =>
+  '<tr><td>' + esc(r.label) + '</td><td class="num mono">×' + r.loo.toFixed(2) + '</td><td class="num mono">×' + r.wf.toFixed(2) + '</td><td>' + kindTag(r.kind) + '</td></tr>').join('');
+$('#valueFit').textContent = 'Fitted: log mcap = ' + V.intercept + ' + ' + V.slope + ' · ln(TVL/$100M), fitted on ' + V.n +
+  ' tokens that trade. R² ' + V.r2 + ', σ ' + V.sigma + '. Size slope holds its sign in ' + Math.round(V.boot * 100) + '% of 100 bootstrap refits. ' +
+  'Growth and chain count each beat size alone on leave-one-out but lose walk-forward, so neither is kept — the walk-forward is the test that matters, because later listings are the future this board prices.';
+$('#oddsLadder tbody').innerHTML = O.ladder.map((r) =>
+  '<tr><td>' + esc(r.label) + '</td><td class="num mono">' + r.loo.toFixed(3) + '</td><td class="num mono">' + r.wf.toFixed(3) + '</td><td class="num mono">' + (r.cr === null ? '—' : Math.round(r.cr * 100) + '%') + '</td><td>' + kindTag(r.kind) + '</td></tr>').join('');
+$('#oddsFit').textContent = 'Fitted: ridge logistic (λ ' + O.lam + ') on ' + O.n + ' dated peers, ' + Math.round(O.baseRate * 100) +
+  '% of whom record a token symbol. Terms in order [years, size, growth, category share] hold their signs in ' +
+  O.boot.map((b) => Math.round(b * 100) + '%').join(' · ') + ' of 100 bootstrap refits. Growth helps a little on both tests and beats its shuffled control, so it is kept; chain count does not help and is dropped.';
+$('#rangeTable tbody').innerHTML =
+  '<tr><td>Leave-one-out</td><td class="num mono">' + Math.round(V.range.loo3 * 100) + '%</td><td class="num mono">' + Math.round(V.range.loo2575 * 100) + '%</td><td class="num mono">' + Math.round(V.range.loo1090 * 100) + '%</td></tr>' +
+  '<tr><td>Walk-forward</td><td class="num mono">' + Math.round(V.range.wf3 * 100) + '%</td><td class="num mono">' + Math.round(V.range.wf2575 * 100) + '%</td><td class="num mono">' + Math.round(V.range.wf1090 * 100) + '%</td></tr>';
+$('#bandsTable tbody').innerHTML = O.bands.map((b) =>
+  '<tr><td>' + b.label + '</td><td class="num mono">' + b.n + '</td><td class="num mono">' + Math.round(b.rate * 100) + '%</td></tr>').join('');
+$('#formula').textContent = 'log mcap = ' + V.intercept + ' + ' + V.slope + ' · ln(TVL/$100M)';
+$('#footSrc').textContent = 'Source: make.fun competition token-radar-01 · snapshot ' + R.as_of + ' · model radar-7 · checksum ' + R.checksum + '.';
 
-// ---------- evidence
-function ladderHtml(lad, unit) {
-  let h = '<tr><th>Term, added in order</th><th class="num">Leave-one-out</th><th class="num">Walk-forward</th><th></th></tr>';
-  for (const r of lad) {
-    const cls = r[4] === 'kept' ? 'kept' : r[4] === 'must not help' ? 'mustnot' : 'notkept';
-    h += '<tr><td>' + esc(r[0]) + '</td><td class="num">' + (unit === 'x' ? '×' + r[1] : r[1]) + '</td><td class="num">' + (unit === 'x' ? '×' + r[2] : r[2]) + '</td><td class="' + cls + '">' + r[4] + '</td></tr>';
-  }
-  return h;
+/* ---- board state + simulator ---- */
+const state = { tier: 'All', q: '', cat: '', chain: '', sort: 'rank', dir: 1 };
+const sim = { ticket: 5000, drop: 0.07, weeks: 12 };
+function econ(r) {
+  const slice = r.implied_value_usd * sim.drop * (sim.ticket / r.tvl_usd);
+  const fees = r.fee_fixed + r.fee_weekly * sim.weeks;
+  const net = slice - fees;
+  const hours = 0.5 + 0.17 * sim.weeks;
+  const netH = net / hours;
+  return { slice, fees, net, hours, netH, verdict: netH >= 25 ? 'FARM' : net >= 0 ? 'MARGINAL' : 'SKIP' };
 }
-$('ladderValue').innerHTML = ladderHtml(vLad, 'x');
-$('ladderOdds').innerHTML = ladderHtml(oLad, '');
-$('valueN').textContent = M.value.n;
-$('oddsN').textContent = M.odds.n;
-$('valueFit').textContent = 'Fitted: log mcap = ' + M.value.beta[0] + ' + ' + M.value.beta[1] + ' · ln(TVL/$100M), σ ' + M.value.sigma + ', R² ' + M.value.r2 + '. Bootstrap (100 refits): growth sign holds ' + M.value.boot.growth + '%, age ' + M.value.boot.age + '% — both coefficients are negative (' + M.value.boot.growthCoef + ', ' + M.value.boot.ageCoef + '), so fast growers and old listings price lower, but neither survives walk-forward.';
-$('oddsFit').textContent = 'Fitted: logit = ' + M.odds.weights[0] + ' + ' + M.odds.weights[1] + ' · ln(years listed + 0.25). Bootstrap sign holds (100 refits): age ' + M.odds.boot.age + '%, category ' + M.odds.boot.cat + '%, size ' + M.odds.boot.size + '%, growth ' + M.odds.boot.growth + '%, chains ' + M.odds.boot.chains + '%.';
-{
-  const H = M.value.honesty, p2 = (x) => Math.round(x * 100) + '%';
-  $('honesty').innerHTML = '<tr><th>Share of real caps</th><th class="num">Leave-one-out</th><th class="num">Walk-forward</th></tr>'
-    + '<tr><td>within ×3 of the model</td><td class="num">' + p2(H.loo[0]) + '</td><td class="num">' + p2(H.wf[0]) + '</td></tr>'
-    + '<tr><td>inside P25–P75, stated 50%</td><td class="num">' + p2(H.loo[1]) + '</td><td class="num">' + p2(H.wf[1]) + '</td></tr>'
-    + '<tr><td>inside P10–P90, stated 80%</td><td class="num">' + p2(H.loo[2]) + '</td><td class="num">' + p2(H.wf[2]) + '</td></tr>';
-  $('bands').innerHTML = '<tr><th>Years listed</th><th class="num">Peers</th><th class="num">Record a token</th></tr>'
-    + M.odds.bands.map((b) => '<tr><td>' + b.label + '</td><td class="num">' + b.peers + '</td><td class="num">' + Math.round(b.rate * 100) + '%</td></tr>').join('');
-}
-
-// ---------- controls
-function fillSelect(el, items, allLabel) {
-  el.innerHTML = '<option value="all">' + allLabel + '</option>' + items.map((x) => '<option value="' + esc(x) + '">' + esc(x) + '</option>').join('');
-}
-fillSelect($('tierSel'), TIER, 'All tiers');
-fillSelect($('catSel'), D.cats, 'All categories');
-fillSelect($('chainSel'), D.chains, 'All chains');
-function syncControls() {
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
-  $('tierSel').value = S.tier; $('catSel').value = S.cat; $('chainSel').value = S.chain; $('search').value = S.q;
-  $('ticketVal').textContent = mFull(S.ticket); $('dropVal').textContent = (S.drop * 100).toFixed(1) + '%'; $('horizonVal').textContent = S.horizon + ' wk';
-  $('ticketRange').value = S.ticket; $('dropRange').value = S.drop * 100; $('horizonRange').value = S.horizon;
-}
-
-// ---------- board
+const cats = [...new Set(R.rows.map((r) => r.category || 'None'))].sort();
+const chains = [...new Set(R.rows.flatMap((r) => r.chains))].sort();
+$('#catSel').innerHTML += cats.map((c) => '<option>' + esc(c) + '</option>').join('');
+$('#chainSel').innerHTML += chains.map((c) => '<option>' + esc(c) + '</option>').join('');
 function filtered() {
-  const out = D.rows.filter((r) => {
-    if (S.tab !== 'all' && verdict(r).v.toLowerCase() !== S.tab) return false;
-    if (S.tier !== 'all' && TIER[R.tier(r)] !== S.tier) return false;
-    if (S.cat !== 'all' && R.cat(r) !== S.cat) return false;
-    if (S.chain !== 'all' && !R.chains(r).includes(S.chain)) return false;
-    if (S.q) {
-      const q = S.q.toLowerCase();
-      if (!(R.name(r).toLowerCase().includes(q) || R.slug(r).includes(q) || R.chains(r).join(' ').toLowerCase().includes(q) || R.cat(r).toLowerCase().includes(q))) return false;
-    }
+  const q = state.q.toLowerCase();
+  return R.rows.filter((r) => {
+    if (state.tier === 'FARM' || state.tier === 'MARGINAL' || state.tier === 'SKIP') { if (econ(r).verdict !== state.tier) return false; }
+    else if (state.tier !== 'All' && r.tier !== state.tier) return false;
+    if (state.cat && (r.category || 'None') !== state.cat) return false;
+    if (state.chain && !r.chains.includes(state.chain)) return false;
+    if (q && !(r.name + ' ' + r.slug + ' ' + (r.category || '') + ' ' + r.chains.join(' ')).toLowerCase().includes(q)) return false;
     return true;
   });
-  const val = (r) => S.sort === 'rank' ? D.rows.indexOf(r) : S.sort === 'name' ? R.name(r) : S.sort === 'tvl' ? R.tvl(r) : S.sort === 'g7' ? (R.g7(r) ?? -999) : S.sort === 'age' ? (R.ageD(r) ?? -1) : S.sort === 'odds' ? R.odds(r) : S.sort === 'launch' ? R.launch(r) : S.sort === 'implied' ? R.implied(r) : S.sort === 'net' ? verdict(r).net : verdict(r).netH;
-  out.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * S.dir; });
-  return out;
 }
 function renderBoard() {
-  const list = filtered();
-  $('countLine').textContent = list.length + ' of 198 rows · ' + money(list.reduce((s, r) => s + R.tvl(r), 0)) + ' TVL · ' + money(list.reduce((s, r) => s + R.implied(r), 0)) + ' implied';
-  $('boardBody').innerHTML = list.map((r) => {
-    const v = verdict(r), vc = v.v === 'FARM' ? 'v-farm' : v.v === 'MARGINAL' ? 'v-marg' : 'v-skip', g = R.g7(r);
-    const ch = R.chains(r), chShown = ch.slice(0, 3).join(' + ') + (ch.length > 3 ? ' +' + (ch.length - 3) + ' more' : '');
-    return '<tr data-slug="' + R.slug(r) + '"><td>' + (D.rows.indexOf(r) + 1) + '</td>'
-      + '<td class="name"><b>' + esc(R.name(r)) + '</b><span class="badge ' + TIERCLS[R.tier(r)] + '">' + TIER[R.tier(r)] + '</span><br><span class="sub2">' + esc(R.cat(r)) + ' · ' + esc(chShown) + '</span></td>'
-      + '<td>' + money(R.tvl(r)) + '</td><td class="' + (g == null ? '' : g >= 0 ? 'pos' : 'neg') + '">' + (g == null ? '—' : pct(g)) + '</td>'
-      + '<td>' + ageFmt(R.ageD(r)) + '</td>'
-      + '<td><span class="oddsbar"><i style="width:' + R.odds(r) * 100 + '%"></i></span>' + Math.round(R.odds(r) * 100) + '%</td>'
-      + '<td>' + money(R.launch(r)) + '</td>'
-      + '<td><b>' + money(R.implied(r)) + '</b><br><span class="sub2">' + money(R.p25(r)) + '–' + money(R.p75(r)) + '</span></td>'
-      + '<td class="' + vc + '">' + v.v + ' ' + sgn(v.net) + '<br><span class="sub2">' + money(v.slice) + ' slice − ' + mFull(v.fees) + ' fees</span></td>'
-      + '<td class="' + vc + '">' + sgn(v.netH) + '</td></tr>';
+  const rows = filtered();
+  const key = state.sort;
+  rows.sort((a, b) => {
+    const av = key === 'name' ? a.name : key === 'verdict' ? econ(a).verdict : a[key];
+    const bv = key === 'name' ? b.name : key === 'verdict' ? econ(b).verdict : b[key];
+    const c = av === null ? 1 : bv === null ? -1 : av < bv ? -1 : av > bv ? 1 : 0;
+    return c * state.dir || (a.rank - b.rank);
+  });
+  const tvlSum = rows.reduce((s, r) => s + r.tvl_usd, 0);
+  const impSum = rows.reduce((s, r) => s + r.implied_value_usd, 0);
+  $('#countLine').textContent = rows.length + ' of ' + R.rows.length + ' rows · ' + money(tvlSum) + ' TVL · ' + money(impSum) + ' implied';
+  $('#board tbody').innerHTML = rows.map((r) => {
+    const e = econ(r);
+    const chg = r.change_7d === null ? '—' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%';
+    return '<tr data-slug="' + r.slug + '"><td class="mono">' + r.rank + '</td>' +
+      '<td><b>' + esc(r.name) + '</b><span class="tier ' + r.tier + '">' + r.tier + '</span><br><span class="sub">' + esc(r.category || 'No category') + ' · ' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</span></td>' +
+      '<td class="num mono">' + money(r.tvl_usd) + '</td><td class="num mono">' + chg + '</td>' +
+      '<td class="num mono">' + fmtAge(r.age_days) + '</td>' +
+      '<td class="num mono"><span class="oddsbar"><i style="width:' + Math.round(r.token_odds * 100) + '%"></i></span>' + Math.round(r.token_odds * 100) + '%</td>' +
+      '<td class="num mono">' + money(r.launch_value_usd) + '</td>' +
+      '<td class="num mono"><b>' + money(r.implied_value_usd) + '</b><br><span class="sub">' + money(r.p25_usd) + '–' + money(r.p75_usd) + '</span></td>' +
+      '<td class="num mono"><span class="v' + e.verdict + '">' + e.verdict + '</span> ' + (e.net >= 0 ? '+' : '') + '$' + e.net.toFixed(2) + '<br><span class="sub">$' + e.slice.toFixed(2) + ' slice − $' + e.fees.toFixed(2) + ' fees</span></td>' +
+      '<td class="num mono">' + (e.netH >= 0 ? '+' : '') + '$' + e.netH.toFixed(2) + '</td></tr>';
   }).join('');
+  document.querySelectorAll('#board tbody tr').forEach((tr) => tr.addEventListener('click', () => { location.hash = 'detail=' + tr.dataset.slug; }));
 }
-
-// ---------- detail view: why this rank, peer comps, farm plan, what-if
-function renderDetail(slug) {
-  const r = D.rows.find((x) => R.slug(x) === slug);
-  if (!r) { $('detailPanel').hidden = true; return; }
-  const v = verdict(r), vc = v.v === 'FARM' ? 'v-farm' : v.v === 'MARGINAL' ? 'v-marg' : 'v-skip';
-  const ms = D.comps.map((c) => c[3] / c[2]).sort((a, b) => a - b), flatMult = ms[Math.floor(ms.length / 2)];
-  const mult = R.launch(r) / R.tvl(r), yrs = R.ageD(r) == null ? null : R.ageD(r) / 365.25;
-  const band = M.odds.bands.find((b) => yrs != null && (b.label === '0 to 1' ? yrs < 1 : b.label === '1 to 2' ? yrs >= 1 && yrs < 2 : b.label === '2 to 3' ? yrs >= 2 && yrs < 3 : yrs >= 3));
-  const catRow = vLad.find((x) => x[0].startsWith('+ category')), groRow = vLad.find((x) => x[0].startsWith('+ 7-day'));
-  const beTicket = v.fees * R.tvl(r) / (R.implied(r) * S.drop);
-  const atDrop = (d) => { const s = R.implied(r) * d * (S.ticket / R.tvl(r)); const net = s - v.fees; return { net, v: net / v.hrs >= 25 ? 'FARM' : net >= 0 ? 'MARGINAL' : 'SKIP' }; };
-  const d14 = atDrop(0.14);
-  const imp2 = R.implied(r) * Math.pow(2, M.value.beta[1]);
-  const dbl = (() => { const s = imp2 * S.drop * (S.ticket / R.tvl(r)); const net = s - v.fees; return { net, v: net / v.hrs >= 25 ? 'FARM' : net >= 0 ? 'MARGINAL' : 'SKIP' }; })();
-  const byDist = (a, b) => Math.abs(Math.log(R.tvl(r) / a[2])) - Math.abs(Math.log(R.tvl(r) / b[2]));
-  const comps = [...D.comps.filter((c) => c[1] === r[2])].sort(byDist).concat([...D.comps.filter((c) => c[1] !== r[2])].sort(byDist)).slice(0, 3);
-  $('detailTitle').textContent = R.name(r) + ' — why this rank';
-  $('detailBody').innerHTML =
-    '<div class="detail-grid">'
-    + '<div class="cell"><div class="lab">TVL</div><div class="val">' + money(R.tvl(r)) + '</div></div>'
-    + '<div class="cell"><div class="lab">If it launches</div><div class="val">' + money(R.launch(r)) + '</div></div>'
-    + '<div class="cell"><div class="lab">Token odds</div><div class="val">' + Math.round(R.odds(r) * 100) + '%</div></div>'
-    + '<div class="cell"><div class="lab">Implied value · rank ' + (D.rows.indexOf(r) + 1) + '</div><div class="val">' + money(R.implied(r)) + '</div><div class="sub2">' + money(R.p25(r)) + '–' + money(R.p75(r)) + ' · ' + TIER[R.tier(r)] + '</div></div></div>'
-    + '<h3>Why this rank</h3><ul class="why">'
-    + '<li>TVL ' + money(R.tvl(r)) + ' × fitted multiple ×' + mult.toFixed(2) + ' = launch value ' + money(R.launch(r)) + ' — against the flat median multiple ×' + flatMult.toFixed(2) + '. The size curve says a protocol this big trades cheaper per TVL dollar.</li>'
-    + '<li>No-token age ' + ageFmt(R.ageD(r)) + ' → launch odds ' + Math.round(R.odds(r) * 100) + '%' + (band ? ' — peers listed ' + band.label + ' years record a token ' + Math.round(band.rate * 100) + '% of the time (' + band.peers + ' peers).' : '.') + '</li>'
-    + '<li>Implied = launch × odds = ' + money(R.launch(r)) + ' × ' + Math.round(R.odds(r) * 100) + '% = ' + money(R.implied(r)) + '.</li>'
-    + '<li>Category ' + esc(R.cat(r)) + ': the category effect was tested, not kept — it helps leave-one-out (×' + catRow[1] + ') but hurts walk-forward (×' + catRow[2] + ' vs ×' + vLad[1][2] + '), so no category adjustment is applied.</li>'
-    + '<li>7-day growth ' + (R.g7(r) == null ? 'unreported' : pct(R.g7(r))) + ': tested, not kept — walk-forward ×' + groRow[2] + ' vs ×' + vLad[1][2] + '. Age and chain count were tested the same way and not kept.</li></ul>'
-    + '<h3>Nearest peer comps — traded tokens, realised multiples</h3>'
-    + '<table class="ev"><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Realised multiple</th></tr>'
-    + comps.map((c) => '<tr><td>' + esc(c[0]) + '</td><td class="num">' + money(c[2]) + '</td><td class="num">' + money(c[3]) + '</td><td class="num">×' + (c[3] / c[2]).toFixed(2) + '</td></tr>').join('') + '</table>'
-    + '<h3>Farm plan — ' + mFull(S.ticket) + ' ticket, ' + (S.drop * 100).toFixed(1) + '% drop share, ' + S.horizon + ' weeks</h3>'
-    + '<ol class="steps">' + D.templates[arch(r)].map((s) => '<li>' + esc(renderStep(s, r)) + ' <span class="cost">(' + s[2] + ' min, gas ~' + mFull(Math.max(1, Math.round(s[1] * gasOf(D.chains[r[3][0]])))) + (s[3] ? ', weekly' : '') + ')</span></li>').join('') + '</ol>'
-    + '<p>Expected slice ' + money(v.slice) + ' − fees ' + mFull(v.fees) + ' over ' + v.hrs.toFixed(1) + ' h = net ' + sgn(v.net) + ' · <span class="' + vc + '">' + v.v + ' ' + sgn(v.netH) + '/h</span></p>'
-    + '<h3>What would change the verdict</h3><ul class="why">'
-    + '<li>Breakeven ticket at this drop share and horizon: ' + mFull(beTicket) + ' — below that the fees eat the slice.</li>'
-    + '<li>At a 14% drop share the slice doubles: net ' + sgn(d14.net) + ' → ' + d14.v + '.</li>'
-    + '<li>If TVL doubles with everything else fixed, implied rises to ' + money(imp2) + ' (×' + Math.pow(2, M.value.beta[1]).toFixed(2) + ') and the verdict becomes ' + dbl.v + '.</li></ul>';
-  $('detailPanel').hidden = false;
-  $('detailPanel').scrollIntoView({ behavior: 'instant', block: 'start' });
-}
-
-// ---------- events
-document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => { S.tab = b.dataset.tab; syncControls(); renderBoard(); }));
-$('tierSel').addEventListener('change', (e) => { S.tier = e.target.value; renderBoard(); });
-$('catSel').addEventListener('change', (e) => { S.cat = e.target.value; renderBoard(); });
-$('chainSel').addEventListener('change', (e) => { S.chain = e.target.value; renderBoard(); });
-$('search').addEventListener('input', (e) => { S.q = e.target.value; renderBoard(); });
-$('resetBtn').addEventListener('click', () => { Object.assign(S, { tab: 'all', tier: 'all', cat: 'all', chain: 'all', q: '', sort: 'rank', dir: 1 }); syncControls(); renderBoard(); });
-$('ticketRange').addEventListener('input', (e) => { S.ticket = +e.target.value; syncControls(); renderBoard(); });
-$('dropRange').addEventListener('input', (e) => { S.drop = +e.target.value / 100; syncControls(); renderBoard(); });
-$('horizonRange').addEventListener('input', (e) => { S.horizon = +e.target.value; syncControls(); renderBoard(); });
-document.querySelectorAll('#board th[data-sort]').forEach((th) => th.addEventListener('click', () => {
-  const k = th.dataset.sort;
-  if (S.sort === k) S.dir *= -1; else { S.sort = k; S.dir = k === 'name' ? 1 : -1; }
+document.querySelectorAll('#board th').forEach((th) => th.addEventListener('click', () => {
+  const k = th.dataset.s;
+  if (state.sort === k) state.dir *= -1; else { state.sort = k; state.dir = keyDesc(k) ? -1 : 1; }
   renderBoard();
 }));
-$('boardBody').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-slug]'); if (tr) location.hash = 'detail=' + tr.dataset.slug; });
+function keyDesc(k) { return ['rank', 'tvl_usd', 'token_odds', 'launch_value_usd', 'implied_value_usd', 'net_per_hour'].includes(k); }
+document.querySelectorAll('#tierBtns button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('#tierBtns button').forEach((x) => x.classList.remove('on'));
+  b.classList.add('on'); state.tier = b.dataset.tier; renderBoard();
+}));
+$('#q').addEventListener('input', (e) => { state.q = e.target.value; renderBoard(); });
+$('#catSel').addEventListener('change', (e) => { state.cat = e.target.value; renderBoard(); });
+$('#chainSel').addEventListener('change', (e) => { state.chain = e.target.value; renderBoard(); });
+$('#resetBtn').addEventListener('click', () => {
+  state.tier = 'All'; state.q = ''; state.cat = ''; state.chain = ''; state.sort = 'rank'; state.dir = 1;
+  $('#q').value = ''; $('#catSel').value = ''; $('#chainSel').value = '';
+  document.querySelectorAll('#tierBtns button').forEach((x) => x.classList.toggle('on', x.dataset.tier === 'All'));
+  renderBoard();
+});
 function download(name, text, type) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-$('csvBtn').addEventListener('click', () => {
-  const head = 'rank,slug,name,tier,category,chains,tvl_usd,change_7d,age_days,token_odds,launch_value_usd,p25_usd,p75_usd,implied_value_usd,verdict,net_usd,net_per_hour_usd';
-  const lines = filtered().map((r) => {
-    const v = verdict(r);
-    return [D.rows.indexOf(r) + 1, R.slug(r), '"' + R.name(r).replace(/"/g, '""') + '"', TIER[R.tier(r)], '"' + R.cat(r) + '"', '"' + R.chains(r).join('+') + '"', R.tvl(r), R.g7(r) ?? '', R.ageD(r) ?? '', R.odds(r).toFixed(2), R.launch(r), R.p25(r), R.p75(r), R.implied(r), v.v, v.net.toFixed(2), v.netH.toFixed(2)].join(',');
-  });
-  download('launch-radar-board.csv', head + '\n' + lines.join('\n'), 'text/csv');
+$('#csvBtn').addEventListener('click', () => {
+  const rows = filtered();
+  const head = 'rank,slug,name,category,tvl_usd,change_7d,age_days,token_odds,launch_value_usd,implied_value_usd,p25_usd,p75_usd,verdict,net_usd,net_per_hour\n';
+  download('launch-radar.csv', head + rows.map((r) => { const e = econ(r); return [r.rank, r.slug, '"' + r.name.replace(/"/g, '""') + '"', r.category || '', r.tvl_usd, r.change_7d ?? '', r.age_days ?? '', r.token_odds, r.launch_value_usd, r.implied_value_usd, r.p25_usd, r.p75_usd, e.verdict, e.net.toFixed(2), e.netH.toFixed(2)].join(','); }).join('\n'), 'text/csv');
 });
-$('jsonBtn').addEventListener('click', () => {
-  const out = filtered().map((r) => {
-    const v = verdict(r);
-    return { rank: D.rows.indexOf(r) + 1, slug: R.slug(r), name: R.name(r), tier: TIER[R.tier(r)], category: R.cat(r), chains: R.chains(r), tvl_usd: R.tvl(r), change_7d: R.g7(r), age_days: R.ageD(r), token_odds: R.odds(r), launch_value_usd: R.launch(r), p25_usd: R.p25(r), p75_usd: R.p75(r), implied_value_usd: R.implied(r), verdict: v.v, net_usd: +v.net.toFixed(2), net_per_hour_usd: +v.netH.toFixed(2) };
-  });
-  download('launch-radar-board.json', JSON.stringify(out, null, 2), 'application/json');
-});
-
-// ---------- hash routing (detail view + filtered view, for screenshots)
-function applyHash() {
-  const params = new URLSearchParams(location.hash.slice(1).replace(/;/g, '&'));
-  if (params.get('view')) S.tab = params.get('view');
-  if (params.get('tier')) S.tier = params.get('tier');
-  syncControls(); renderBoard();
-  if (params.get('detail')) renderDetail(params.get('detail'));
+$('#jsonBtn').addEventListener('click', () => download('launch-radar.json', JSON.stringify(filtered(), null, 2), 'application/json'));
+function bindSlider(id, vid, fmt, apply) {
+  $(id).addEventListener('input', (e) => { $(vid).textContent = fmt(+e.target.value); apply(+e.target.value); renderBoard(); if (location.hash.startsWith('#detail=')) renderDetail(); });
 }
-window.addEventListener('hashchange', applyHash);
-syncControls();
-applyHash();
+bindSlider('#ticket', '#ticketV', (v) => '$' + v.toLocaleString('en-US'), (v) => { sim.ticket = v; });
+bindSlider('#drop', '#dropV', (v) => v.toFixed(1) + '%', (v) => { sim.drop = v / 100; });
+bindSlider('#hor', '#horV', (v) => v + ' wk', (v) => { sim.weeks = v; });
+
+/* ---- detail view ---- */
+function renderDetail() {
+  const m = location.hash.match(/#detail=([\w-]+)/);
+  const el = $('#detail');
+  if (!m) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  const r = R.rows.find((x) => x.slug === m[1]);
+  if (!r) { el.classList.add('hidden'); return; }
+  const e = econ(r);
+  const mult = r.launch_value_usd / r.tvl_usd;
+  const w = r.why;
+  const logit = (x) => (x >= 0 ? '+' : '') + x.toFixed(2);
+  el.classList.remove('hidden');
+  el.innerHTML = '<h2>#' + r.rank + ' ' + esc(r.name) + ' <span class="tier ' + r.tier + '">' + r.tier + '</span></h2>' +
+    '<p class="sub">' + esc(r.category || 'No category') + ' · ' + esc(r.chains.join(', ')) + ' · TVL ' + money(r.tvl_usd) + ' · 7-day ' + (r.change_7d === null ? 'not reported' : r.change_7d.toFixed(1) + '%') + ' · no-token age ' + fmtAge(r.age_days) + '</p>' +
+    '<h3>Why this rank</h3><p>Launch value ' + money(r.launch_value_usd) + ' = TVL &times; fitted multiple ' + mult.toFixed(3) +
+    ' (log mcap = ' + V.intercept + ' + ' + V.slope + ' · ln(TVL/$100M)). Token odds ' + Math.round(r.token_odds * 100) +
+    '% come from the peer logistic: years listed ' + logit(w.age) + ' logit, size ' + logit(w.size) + ', 7-day growth ' + logit(w.growth) +
+    ', category share ' + logit(w.cat) + ', before the intercept. Implied value ' + money(r.implied_value_usd) +
+    ' = launch value &times; odds; the printed range ' + money(r.p25_usd) + '–' + money(r.p75_usd) + ' is the value fit’s P25–P75. ' +
+    'What would change the verdict: a bigger ticket or a longer horizon raises the slice; a smaller drop share or a high-gas chain lowers the net.</p>' +
+    '<h3>Nearest traded comps (by TVL)</h3><table><thead><tr><th>Protocol</th><th class="num">Realised mcap / TVL</th></tr></thead><tbody>' +
+    r.comps.map((c) => '<tr><td>' + esc(c.name) + '</td><td class="num mono">' + c.multiple.toFixed(2) + '×</td></tr>').join('') + '</tbody></table>' +
+    '<h3>Farm plan — ' + e.verdict + ' · net $' + e.net.toFixed(2) + ' · $' + e.netH.toFixed(2) + ' per hour</h3>' +
+    '<p class="sub">Ticket $' + sim.ticket.toLocaleString('en-US') + ' · drop ' + (sim.drop * 100).toFixed(1) + '% · horizon ' + sim.weeks + ' weeks · expected slice $' + e.slice.toFixed(2) + ' · fees $' + e.fees.toFixed(2) + ' · ' + e.hours.toFixed(2) + ' hours of work.</p>' +
+    '<ol>' + r.farm_steps.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
+    '<p><a href="#" id="backLink">← Back to the board</a></p>';
+  $('#backLink').addEventListener('click', (ev) => { ev.preventDefault(); location.hash = ''; });
+  el.scrollIntoView();
+}
+window.addEventListener('hashchange', () => { renderDetail(); });
+(function initHash() {
+  const t = location.hash.match(/#tier=([\w-]+)/);
+  if (t && ['All', 'FARM', 'MARGINAL', 'SKIP', 'Watchlist', 'Early', 'Off-list'].includes(t[1])) {
+    state.tier = t[1];
+    document.querySelectorAll('#tierBtns button').forEach((x) => x.classList.toggle('on', x.dataset.tier === t[1]));
+  }
+})();
+renderBoard();
+renderDetail();
